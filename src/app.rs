@@ -98,6 +98,30 @@ pub fn register_keybindings(cx: &mut App) {
     apply_keybindings(&config.shortcuts, cx, action_for_shortcut);
 }
 
+#[derive(Clone)]
+struct DraggedTab {
+    index: usize,
+    title: String,
+}
+
+impl Render for DraggedTab {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        h_flex()
+            .px_3()
+            .py_1p5()
+            .rounded(theme.radius)
+            .bg(theme.tab_active)
+            .border_1()
+            .border_color(theme.primary)
+            .shadow_md()
+            .text_xs()
+            .font_medium()
+            .text_color(theme.foreground)
+            .child(self.title.clone())
+    }
+}
+
 pub struct NotePadApp {
     focus_handle: FocusHandle,
     tabs: Vec<TabDocument>,
@@ -1167,6 +1191,22 @@ impl NotePadApp {
             .position(|t| t.id == keep_id)
             .unwrap_or(0);
         self.focus_active_editor(window, cx);
+        self.persist_session_snapshot(cx);
+        cx.notify();
+    }
+
+    fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if from == to || from >= self.tabs.len() || to >= self.tabs.len() {
+            return;
+        }
+        let active_id = self.tabs.get(self.active_tab).map(|t| t.id.clone());
+        let moved = self.tabs.remove(from);
+        self.tabs.insert(to, moved);
+        if let Some(id) = active_id
+            && let Some(new_active) = self.tabs.iter().position(|t| t.id == id)
+        {
+            self.active_tab = new_active;
+        }
         self.persist_session_snapshot(cx);
         cx.notify();
     }
@@ -4156,7 +4196,28 @@ impl Render for NotePadApp {
                                                 let is_dirty = tab.dirty;
                                                 Tab::new()
                                                     .cursor_pointer()
-                                                    .label(title)
+                                                    .label(title.clone())
+                                                    .on_drag(
+                                                        DraggedTab {
+                                                            index: ix,
+                                                            title: title.clone(),
+                                                        },
+                                                        |drag, _, _, cx| cx.new(|_| drag.clone()),
+                                                    )
+                                                    .drag_over::<DraggedTab>(|style, _, _, cx| {
+                                                        style
+                                                            .bg(cx.theme().secondary)
+                                                            .border_l_2()
+                                                            .border_color(cx.theme().primary)
+                                                    })
+                                                    .on_drop(cx.listener(
+                                                        move |this,
+                                                              dragged: &DraggedTab,
+                                                              _,
+                                                              cx| {
+                                                            this.move_tab(dragged.index, ix, cx);
+                                                        },
+                                                    ))
                                                     .on_mouse_down(
                                                         MouseButton::Middle,
                                                         cx.listener(move |this, _, window, cx| {
