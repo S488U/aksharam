@@ -23,8 +23,8 @@ mkdir -p "${APPDIR}/usr/share/metainfo"
 
 install -m755 "$BIN_PATH" "${APPDIR}/usr/bin/aksharam"
 strip --strip-unneeded "${APPDIR}/usr/bin/aksharam" 2>/dev/null || true
-install -m644 "packaging/linux/aksharam.desktop" "${APPDIR}/usr/share/applications/aksharam.desktop"
-install -m644 "packaging/linux/aksharam.desktop" "${APPDIR}/aksharam.desktop"
+install -m644 "packaging/linux/io.github.s488u.aksharam.desktop" "${APPDIR}/usr/share/applications/io.github.s488u.aksharam.desktop"
+install -m644 "packaging/linux/io.github.s488u.aksharam.desktop" "${APPDIR}/io.github.s488u.aksharam.desktop"
 install -m644 "packaging/linux/io.github.s488u.aksharam.metainfo.xml" "${APPDIR}/usr/share/metainfo/io.github.s488u.aksharam.metainfo.xml"
 
 for size in 16 32 48 64 128 256 512; do

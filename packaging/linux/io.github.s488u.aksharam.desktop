@@ -10,4 +10,4 @@ Categories=Utility;TextEditor;
 MimeType=text/plain;text/markdown;
 Keywords=text;editor;notepad;notes;markdown;aksharam;
 StartupNotify=true
-StartupWMClass=aksharam
+StartupWMClass=io.github.s488u.aksharam

@@ -16,7 +16,7 @@
       and lightweight live Markdown formatting for .md files.
     </p>
   </description>
-  <launchable type="desktop-id">aksharam.desktop</launchable>
+  <launchable type="desktop-id">io.github.s488u.aksharam.desktop</launchable>
   <url type="homepage">https://github.com/S488U/aksharam</url>
   <url type="bugtracker">https://github.com/S488U/aksharam/issues</url>
   <categories>

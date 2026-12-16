@@ -25,7 +25,7 @@ mkdir -p "${STAGE_DIR}/usr/share/licenses/aksharam"
 
 install -m755 "$BIN_PATH" "${STAGE_DIR}/usr/bin/aksharam"
 strip --strip-unneeded "${STAGE_DIR}/usr/bin/aksharam" 2>/dev/null || true
-install -m644 "packaging/linux/aksharam.desktop" "${STAGE_DIR}/usr/share/applications/aksharam.desktop"
+install -m644 "packaging/linux/io.github.s488u.aksharam.desktop" "${STAGE_DIR}/usr/share/applications/io.github.s488u.aksharam.desktop"
 install -m644 "packaging/linux/io.github.s488u.aksharam.metainfo.xml" "${STAGE_DIR}/usr/share/metainfo/io.github.s488u.aksharam.metainfo.xml"
 
 for size in 16 32 48 64 128 256 512; do
