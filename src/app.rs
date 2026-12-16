@@ -13,7 +13,7 @@ use crate::vault::{
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{ReduceMotionPreference, set_reduce_motion_preference};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dialog::DialogFooter;
+use gpui_kit::component::dialog::{DialogEntrance, DialogFooter};
 use gpui_kit::component::input::{Editor, EditorState, Escape, Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
@@ -115,6 +115,7 @@ pub struct NotePadApp {
     /// typing does not thrash the user's SSD.
     persistence_epoch: u64,
     status_hint: Option<SharedString>,
+    file_dialog_open: bool,
 }
 
 impl NotePadApp {
@@ -141,6 +142,7 @@ impl NotePadApp {
             sidebar_anim_epoch: 0,
             persistence_epoch: 0,
             status_hint: None,
+            file_dialog_open: false,
         };
 
         if app.config.restore_session {
@@ -475,6 +477,11 @@ impl NotePadApp {
     }
 
     fn open_files_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_dialog_open {
+            return;
+        }
+        self.file_dialog_open = true;
+
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -483,13 +490,15 @@ impl NotePadApp {
         });
 
         cx.spawn_in(window, async move |this: WeakEntity<Self>, cx| {
-            if let Ok(Ok(Some(paths))) = rx.await {
-                let _ = this.update_in(cx, |this, window, cx| {
+            let result = rx.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.file_dialog_open = false;
+                if let Ok(Ok(Some(paths))) = result {
                     for path in paths {
                         this.open_path(path, window, cx);
                     }
-                });
-            }
+                }
+            });
         })
         .detach();
     }
@@ -563,6 +572,11 @@ impl NotePadApp {
             return;
         }
 
+        if self.file_dialog_open {
+            return;
+        }
+        self.file_dialog_open = true;
+
         let initial_dir = existing_path
             .as_ref()
             .and_then(|p| p.parent())
@@ -572,15 +586,17 @@ impl NotePadApp {
 
         let rx = cx.prompt_for_new_path(&initial_dir, Some(&suggested));
         cx.spawn_in(window, async move |this: WeakEntity<Self>, cx| {
-            if let Ok(Ok(Some(chosen_path))) = rx.await {
-                let _ = this.update_in(cx, |this, window, cx| {
+            let result = rx.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.file_dialog_open = false;
+                if let Ok(Ok(Some(chosen_path))) = result {
                     if this.write_tab_to_path(&tab_id, chosen_path, window, cx) && close_after {
                         if let Some(ix) = this.tabs.iter().position(|t| t.id == tab_id) {
                             this.force_close_tab(ix, window, cx);
                         }
                     }
-                });
-            }
+                }
+            });
         })
         .detach();
     }
@@ -644,7 +660,7 @@ impl NotePadApp {
         let has_path = tab.file_path.is_some();
         let view = cx.entity().clone();
 
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, _, cx| {
             let view_save = view.clone();
             let view_discard = view.clone();
             let id_save = tab_id.clone();
@@ -653,6 +669,9 @@ impl NotePadApp {
             dialog
                 .title("Unsaved Changes")
                 .w(px(420.))
+                .rounded(cx.theme().radius_lg)
+                .overflow_hidden()
+                .entrance(DialogEntrance::Fade)
                 .centered()
                 .child(
                     v_flex().gap_2().child(
@@ -852,6 +871,11 @@ impl NotePadApp {
     // --- Vault Actions ---
 
     fn pick_vault_dir(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_dialog_open {
+            return;
+        }
+        self.file_dialog_open = true;
+
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -860,11 +884,13 @@ impl NotePadApp {
         });
 
         cx.spawn_in(window, async move |this: WeakEntity<Self>, cx| {
-            if let Ok(Ok(Some(mut dirs))) = rx.await
-                && let Some(dir) = dirs.pop()
-                && dir.is_dir()
-            {
-                let _ = this.update(cx, |this, cx| {
+            let result = rx.await;
+            let _ = this.update(cx, |this, cx| {
+                this.file_dialog_open = false;
+                if let Ok(Ok(Some(mut dirs))) = result
+                    && let Some(dir) = dirs.pop()
+                    && dir.is_dir()
+                {
                     this.config.vault_dir = Some(dir.clone());
                     if this.config.default_save_dir.is_none() {
                         this.config.default_save_dir = Some(dir);
@@ -873,8 +899,8 @@ impl NotePadApp {
                     this.refresh_vault_tree();
                     let _ = this.config.save();
                     cx.notify();
-                });
-            }
+                }
+            });
         })
         .detach();
     }
@@ -909,6 +935,9 @@ impl NotePadApp {
             dialog
                 .title("New Folder")
                 .w(px(380.))
+                .rounded(cx.theme().radius_lg)
+                .overflow_hidden()
+                .entrance(DialogEntrance::Fade)
                 .centered()
                 .child(Input::new(&input))
                 .footer(
@@ -987,6 +1016,9 @@ impl NotePadApp {
             dialog
                 .title(if is_dir { "Rename Folder" } else { "Rename Note" })
                 .w(px(380.))
+                .rounded(cx.theme().radius_lg)
+                .overflow_hidden()
+                .entrance(DialogEntrance::Fade)
                 .centered()
                 .child(Input::new(&input))
                 .footer(
@@ -1068,12 +1100,15 @@ impl NotePadApp {
             .to_string();
         let view = cx.entity().clone();
 
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, _, cx| {
             let path_del = target_path.clone();
             let view_del = view.clone();
             dialog
                 .title(if is_dir { "Delete Folder" } else { "Delete Note" })
                 .w(px(400.))
+                .rounded(cx.theme().radius_lg)
+                .overflow_hidden()
+                .entrance(DialogEntrance::Fade)
                 .centered()
                 .child(Label::new(if is_dir {
                     format!("Delete folder \"{name}\" and all files inside it?")
@@ -1243,6 +1278,11 @@ impl NotePadApp {
     }
 
     fn pick_default_save_dir(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_dialog_open {
+            return;
+        }
+        self.file_dialog_open = true;
+
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -1251,17 +1291,19 @@ impl NotePadApp {
         });
 
         cx.spawn_in(window, async move |this: WeakEntity<Self>, cx| {
-            if let Ok(Ok(Some(mut dirs))) = rx.await
-                && let Some(dir) = dirs.pop()
-                && dir.is_dir()
-            {
-                let _ = this.update(cx, |this, cx| {
+            let result = rx.await;
+            let _ = this.update(cx, |this, cx| {
+                this.file_dialog_open = false;
+                if let Ok(Ok(Some(mut dirs))) = result
+                    && let Some(dir) = dirs.pop()
+                    && dir.is_dir()
+                {
                     this.config.default_save_dir = Some(dir);
                     this.refresh_vault_tree();
                     let _ = this.config.save();
                     cx.notify();
-                });
-            }
+                }
+            });
         })
         .detach();
     }
@@ -1293,12 +1335,15 @@ impl NotePadApp {
         let app_entity = cx.entity().clone();
         let cfg = self.config.clone();
         let settings_view = cx.new(|cx| SettingsView::new(app_entity, cfg, window, cx));
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, _, cx| {
             dialog
                 .p_0()
                 .close_button(false)
                 .w(px(880.))
                 .max_w(px(880.))
+                .rounded(cx.theme().radius_lg)
+                .overflow_hidden()
+                .entrance(DialogEntrance::Fade)
                 .centered()
                 .child(settings_view.clone())
         });
@@ -1664,8 +1709,8 @@ impl NotePadApp {
             sidebar
                 .with_animation(
                     ("sidebar-reveal", self.sidebar_anim_epoch),
-                    Animation::new(Duration::from_millis(160)).with_easing(ease_out_cubic),
-                    |this, delta| this.opacity(0.35 + 0.65 * delta),
+                    Animation::new(Duration::from_millis(180)).with_easing(ease_out_cubic),
+                    |this, delta| this.opacity(delta),
                 )
                 .into_any_element()
         } else {
@@ -2107,7 +2152,7 @@ impl Render for SettingsView {
                 ))
                 .child(setting_row(
                     "Animations",
-                    "Enable smooth UI transitions (disable for reduced motion)",
+                    "Smooth fade-in dialogs and sidebar transitions (off = reduced motion)",
                     &theme,
                     false,
                     Switch::new("setting-animations")
@@ -3103,6 +3148,11 @@ impl Render for NotePadApp {
 
         v_flex()
             .size_full()
+            .rounded_tl(radii.top_left)
+            .rounded_tr(radii.top_right)
+            .rounded_bl(radii.bottom_left)
+            .rounded_br(radii.bottom_right)
+            .overflow_hidden()
             .bg(theme.background)
             .text_color(theme.foreground)
             .track_focus(&self.focus_handle)
