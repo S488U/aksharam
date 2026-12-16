@@ -54,6 +54,7 @@ On-demand & tagged cross-platform builds run via `.github/workflows/release.yml`
 Local Linux packaging scripts:
 
 ```bash
+bash packaging/scripts/install-local.sh
 bash packaging/scripts/build-deb.sh
 bash packaging/scripts/build-pacman.sh
 bash packaging/scripts/build-appimage.sh
