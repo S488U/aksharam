@@ -1,4 +1,5 @@
 use crate::fs_util::atomic_write_if_changed;
+use crate::shortcuts::ShortcutConfig;
 use crate::themes::CustomTheme;
 use anyhow::Result;
 use directories::{ProjectDirs, UserDirs};
@@ -61,6 +62,8 @@ pub struct AppConfig {
     pub show_status_bar_path: bool,
     /// Editor font size in pixels.
     pub font_size: f32,
+    /// User-editable keyboard shortcut overrides.
+    pub shortcuts: ShortcutConfig,
 }
 
 impl Default for AppConfig {
@@ -86,6 +89,7 @@ impl Default for AppConfig {
             animations_enabled: true,
             show_status_bar_path: false,
             font_size: 16.0,
+            shortcuts: ShortcutConfig::default(),
         }
     }
 }

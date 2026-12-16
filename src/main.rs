@@ -3,6 +3,7 @@ mod config;
 mod editor_tab;
 mod fs_util;
 mod session;
+mod shortcuts;
 mod stats;
 mod themes;
 mod vault;

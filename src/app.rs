@@ -2,6 +2,7 @@ use crate::config::{AppConfig, AppThemeMode};
 use crate::editor_tab::TabDocument;
 use crate::fs_util::atomic_write;
 use crate::session::{SessionManifest, SessionStore, SessionTab};
+use crate::shortcuts::{ShortcutAction, apply_keybindings, validate_keystroke_string};
 use crate::themes::{
     ACCENT_SWATCHES, CustomTheme, THEME_PRESETS, apply_resolved_theme, hex_color, parse_hex_rgb,
     resolve_palette,
@@ -24,8 +25,8 @@ use gpui_kit::component::{
     WindowExt as _, animation::ease_out_cubic, h_flex, v_flex, window_corner_radii,
 };
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, App, AppContext as _, ClipboardItem, Context,
-    Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding,
+    Action, Animation, AnimationExt as _, AnyElement, App, AppContext as _, ClipboardItem, Context,
+    Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyDownEvent,
     MouseButton, ParentElement as _, PathPromptOptions, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled, Subscription, WeakEntity, Window, actions, div,
     linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px,
@@ -53,6 +54,7 @@ actions!(
         ToggleWordWrap,
         ToggleLineNumbers,
         ToggleIndentGuides,
+        ToggleFullscreen,
         OpenSettings,
         ZoomIn,
         ZoomOut,
@@ -61,30 +63,34 @@ actions!(
     ]
 );
 
+fn action_for_shortcut(action: ShortcutAction) -> Box<dyn Action> {
+    match action {
+        ShortcutAction::NewTab => Box::new(NewTab),
+        ShortcutAction::OpenFile => Box::new(OpenFile),
+        ShortcutAction::SaveFile => Box::new(SaveFile),
+        ShortcutAction::SaveFileAs => Box::new(SaveFileAs),
+        ShortcutAction::CloseTab => Box::new(CloseTab),
+        ShortcutAction::NextTab => Box::new(NextTab),
+        ShortcutAction::PrevTab => Box::new(PrevTab),
+        ShortcutAction::FindInTab => Box::new(FindInTab),
+        ShortcutAction::ReplaceInTab => Box::new(ReplaceInTab),
+        ShortcutAction::ToggleSidebar => Box::new(ToggleSidebar),
+        ShortcutAction::ToggleTheme => Box::new(ToggleTheme),
+        ShortcutAction::ToggleWordWrap => Box::new(ToggleWordWrap),
+        ShortcutAction::ToggleLineNumbers => Box::new(ToggleLineNumbers),
+        ShortcutAction::ToggleIndentGuides => Box::new(ToggleIndentGuides),
+        ShortcutAction::ToggleFullscreen => Box::new(ToggleFullscreen),
+        ShortcutAction::OpenSettings => Box::new(OpenSettings),
+        ShortcutAction::ZoomIn => Box::new(ZoomIn),
+        ShortcutAction::ZoomOut => Box::new(ZoomOut),
+        ShortcutAction::ZoomReset => Box::new(ZoomReset),
+        ShortcutAction::QuitApp => Box::new(QuitApp),
+    }
+}
+
 pub fn register_keybindings(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("ctrl-n", NewTab, None),
-        KeyBinding::new("ctrl-o", OpenFile, None),
-        KeyBinding::new("ctrl-s", SaveFile, None),
-        KeyBinding::new("ctrl-shift-s", SaveFileAs, None),
-        KeyBinding::new("ctrl-w", CloseTab, None),
-        KeyBinding::new("ctrl-tab", NextTab, None),
-        KeyBinding::new("ctrl-pagedown", NextTab, None),
-        KeyBinding::new("ctrl-shift-tab", PrevTab, None),
-        KeyBinding::new("ctrl-pageup", PrevTab, None),
-        KeyBinding::new("ctrl-f", FindInTab, None),
-        KeyBinding::new("ctrl-h", ReplaceInTab, None),
-        KeyBinding::new("ctrl-b", ToggleSidebar, None),
-        KeyBinding::new("ctrl-shift-t", ToggleTheme, None),
-        KeyBinding::new("alt-z", ToggleWordWrap, None),
-        KeyBinding::new("ctrl-shift-l", ToggleLineNumbers, None),
-        KeyBinding::new("ctrl-,", OpenSettings, None),
-        KeyBinding::new("ctrl-=", ZoomIn, None),
-        KeyBinding::new("ctrl-+", ZoomIn, None),
-        KeyBinding::new("ctrl--", ZoomOut, None),
-        KeyBinding::new("ctrl-0", ZoomReset, None),
-        KeyBinding::new("ctrl-q", QuitApp, None),
-    ]);
+    let config = AppConfig::load();
+    apply_keybindings(&config.shortcuts, cx, action_for_shortcut);
 }
 
 pub struct NotePadApp {
@@ -1260,6 +1266,29 @@ impl NotePadApp {
         .detach();
     }
 
+    fn update_shortcut(
+        &mut self,
+        action: ShortcutAction,
+        binding: String,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !validate_keystroke_string(&binding, cx, action_for_shortcut(action)) {
+            return false;
+        }
+        self.config.shortcuts.set(action, binding);
+        apply_keybindings(&self.config.shortcuts, cx, action_for_shortcut);
+        let _ = self.config.save();
+        cx.notify();
+        true
+    }
+
+    fn reset_all_shortcuts(&mut self, cx: &mut Context<Self>) {
+        self.config.shortcuts.reset_all();
+        apply_keybindings(&self.config.shortcuts, cx, action_for_shortcut);
+        let _ = self.config.save();
+        cx.notify();
+    }
+
     fn open_settings_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let app_entity = cx.entity().clone();
         let cfg = self.config.clone();
@@ -1694,6 +1723,8 @@ struct SettingsView {
     ct_muted: Entity<InputState>,
     ct_accent: Entity<InputState>,
     ct_is_dark: bool,
+    recording_shortcut: Option<ShortcutAction>,
+    shortcut_focus: FocusHandle,
     _observe: Subscription,
 }
 
@@ -1767,6 +1798,8 @@ impl SettingsView {
             ct_muted,
             ct_accent,
             ct_is_dark: defaults.is_dark,
+            recording_shortcut: None,
+            shortcut_focus: cx.focus_handle(),
             _observe,
         }
     }
@@ -1802,6 +1835,7 @@ impl SettingsView {
             })
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.section = target;
+                this.recording_shortcut = None;
                 cx.notify();
             }))
             .child(
@@ -1914,7 +1948,7 @@ impl Render for SettingsView {
             ),
             SettingsSection::Shortcuts => (
                 "Keyboard Shortcuts",
-                "Essential shortcuts for fast keyboard-driven editing.",
+                "Click Edit on any shortcut and press a new key combination.",
             ),
         };
 
@@ -2615,17 +2649,150 @@ impl Render for SettingsView {
                 ))
                 .into_any_element(),
 
-            SettingsSection::Shortcuts => v_flex()
-                .child(shortcut_row("New Tab", "Ctrl+N", &theme, true))
-                .child(shortcut_row("Open File", "Ctrl+O", &theme, true))
-                .child(shortcut_row("Save / Save As", "Ctrl+S / Ctrl+Shift+S", &theme, true))
-                .child(shortcut_row("Close Tab", "Ctrl+W or Middle-Click", &theme, true))
-                .child(shortcut_row("Find / Replace", "Ctrl+F / Ctrl+H", &theme, true))
-                .child(shortcut_row("Toggle Vault Sidebar", "Ctrl+B", &theme, true))
-                .child(shortcut_row("Toggle Dark / Light", "Ctrl+Shift+T", &theme, true))
-                .child(shortcut_row("Word Wrap / Line Numbers", "Alt+Z / Ctrl+Shift+L", &theme, true))
-                .child(shortcut_row("Zoom Text", "Ctrl+= / Ctrl+- / Ctrl+0", &theme, false))
-                .into_any_element(),
+            SettingsSection::Shortcuts => {
+                let recording = self.recording_shortcut;
+                let view_reset_all = view.clone();
+
+                v_flex()
+                    .track_focus(&self.shortcut_focus)
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                        let Some(target_action) = this.recording_shortcut else {
+                            return;
+                        };
+                        let key_str = event.keystroke.key.as_str();
+                        if matches!(
+                            key_str,
+                            "control" | "shift" | "alt" | "platform" | "super" | "meta"
+                        ) {
+                            return;
+                        }
+                        if key_str == "escape" && !event.keystroke.modifiers.modified() {
+                            this.recording_shortcut = None;
+                            cx.stop_propagation();
+                            cx.notify();
+                            return;
+                        }
+                        let combo = event.keystroke.unparse(gpui_kit::OperatingSystem::Linux);
+                        cx.stop_propagation();
+                        this.recording_shortcut = None;
+                        let ok = this
+                            .app
+                            .update(cx, |app, cx| app.update_shortcut(target_action, combo.clone(), cx));
+                        if !ok {
+                            window.push_notification(
+                                format!("Could not bind shortcut \"{combo}\""),
+                                cx,
+                            );
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        h_flex()
+                            .pb_3()
+                            .justify_between()
+                            .items_center()
+                            .child(
+                                Label::new(if recording.is_some() {
+                                    "Press the new key combination now (Esc to cancel)..."
+                                } else {
+                                    "Click Edit to customize any shortcut."
+                                })
+                                .text_xs()
+                                .text_color(if recording.is_some() {
+                                    theme.primary
+                                } else {
+                                    theme.muted_foreground
+                                }),
+                            )
+                            .child(
+                                Button::new("reset-all-shortcuts")
+                                    .small()
+                                    .ghost()
+                                    .label("Reset All Defaults")
+                                    .on_click(move |_, _, cx| {
+                                        view_reset_all.update(cx, |this, cx| {
+                                            this.reset_all_shortcuts(cx);
+                                        });
+                                    }),
+                            ),
+                    )
+                    .children(ShortcutAction::ALL.iter().enumerate().map(|(ix, &action)| {
+                        let current = cfg.shortcuts.get(action);
+                        let is_recording = recording == Some(action);
+                        let is_default = current == action.default_binding();
+                        let last = ix + 1 == ShortcutAction::ALL.len();
+                        let view_reset_one = view.clone();
+
+                        h_flex()
+                            .py_2p5()
+                            .items_center()
+                            .justify_between()
+                            .when(!last, |this| this.border_b_1().border_color(theme.border))
+                            .child(Label::new(action.label()).text_sm())
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .px_2p5()
+                                            .py_1()
+                                            .rounded_md()
+                                            .bg(if is_recording {
+                                                theme.primary.opacity(0.18)
+                                            } else {
+                                                theme.secondary
+                                            })
+                                            .border_1()
+                                            .border_color(if is_recording {
+                                                theme.primary
+                                            } else {
+                                                theme.border
+                                            })
+                                            .text_xs()
+                                            .text_color(theme.foreground)
+                                            .child(if is_recording {
+                                                "Listening...".to_string()
+                                            } else {
+                                                current
+                                            }),
+                                    )
+                                    .child(
+                                        Button::new(("edit-sc", ix))
+                                            .small()
+                                            .secondary()
+                                            .label(if is_recording { "Cancel" } else { "Edit" })
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                if this.recording_shortcut == Some(action) {
+                                                    this.recording_shortcut = None;
+                                                } else {
+                                                    this.recording_shortcut = Some(action);
+                                                    this.shortcut_focus.focus(window, cx);
+                                                }
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .when(!is_default, |this| {
+                                        this.child(
+                                            Button::new(("reset-sc", ix))
+                                                .small()
+                                                .ghost()
+                                                .label("Reset")
+                                                .on_click(move |_, _, cx| {
+                                                    view_reset_one.update(cx, |this, cx| {
+                                                        this.update_shortcut(
+                                                            action,
+                                                            action.default_binding().to_string(),
+                                                            cx,
+                                                        );
+                                                    });
+                                                }),
+                                        )
+                                    }),
+                            )
+                    }))
+                    .into_any_element()
+            }
         };
 
         h_flex()
@@ -2816,25 +2983,6 @@ fn setting_row(
         .child(div().flex_shrink_0().child(control))
 }
 
-fn shortcut_row(label: &str, keys: &str, theme: &Theme, divider: bool) -> impl IntoElement {
-    h_flex()
-        .py_2p5()
-        .items_center()
-        .justify_between()
-        .when(divider, |this| this.border_b_1().border_color(theme.border))
-        .child(Label::new(label.to_string()).text_sm())
-        .child(
-            div()
-                .px_2p5()
-                .py_1()
-                .rounded_md()
-                .bg(theme.secondary)
-                .text_xs()
-                .text_color(theme.foreground)
-                .child(keys.to_string()),
-        )
-}
-
 fn delay_btn(
     id: &'static str,
     label: &'static str,
@@ -2964,6 +3112,9 @@ impl Render for NotePadApp {
             }))
             .on_action(cx.listener(|this, _: &ToggleIndentGuides, window, cx| {
                 this.toggle_indent_guides(window, cx);
+            }))
+            .on_action(cx.listener(|_, _: &ToggleFullscreen, window, _| {
+                window.toggle_fullscreen();
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 this.open_settings_sheet(window, cx);
