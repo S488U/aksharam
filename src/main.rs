@@ -89,6 +89,7 @@ fn main() {
         .with_assets(ThemeAwareAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            cx.set_app_identity(brand::APP_ID, brand::APP_NAME);
             set_icon_resolver(cx, |path, cx| {
                 if cx.theme().mode.is_dark() && path.ends_with(".svg") {
                     Some(format!("{DARK_THIN_PREFIX}{path}").into())
@@ -106,6 +107,7 @@ fn main() {
                 window_min_size: Some(size(px(640.), px(460.))),
                 window_decorations: Some(WindowDecorations::Client),
                 titlebar: Some(titlebar),
+                app_id: Some(brand::APP_ID.to_string()),
                 app_owns_titlebar_drag: true,
                 ..Default::default()
             };

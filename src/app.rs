@@ -4240,35 +4240,16 @@ impl Render for SettingsView {
                                     v_flex()
                                         .flex_1()
                                         .min_w_0()
-                                        .gap_1()
+                                        .gap_0p5()
                                         .child(
-                                            h_flex()
-                                                .gap_2()
-                                                .items_center()
-                                                .child(
-                                                    Label::new(brand::APP_NAME)
-                                                        .text_lg()
-                                                        .font_semibold(),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .px_2()
-                                                        .py_0p5()
-                                                        .rounded_full()
-                                                        .bg(theme.primary.opacity(0.14))
-                                                        .border_1()
-                                                        .border_color(theme.primary.opacity(0.35))
-                                                        .child(
-                                                            Label::new(brand::version_tag())
-                                                                .text_xs()
-                                                                .font_medium()
-                                                                .text_color(theme.primary),
-                                                        ),
-                                                ),
+                                            Label::new(brand::APP_NAME)
+                                                .text_lg()
+                                                .font_semibold(),
                                         )
                                         .child(
                                             Label::new(format!(
-                                                "Category: {} · Type: {}",
+                                                "Version {} · {} · {}",
+                                                brand::APP_VERSION,
                                                 brand::APP_CATEGORY,
                                                 brand::APP_TYPE
                                             ))
@@ -4305,11 +4286,11 @@ impl Render for SettingsView {
                 .child(about_row(
                     "Identity & Classification",
                     &format!(
-                        "{} (\"{}\") · {} · v{} · {} / {}",
+                        "{} (\"{}\") · {} · {} · {} / {}",
                         brand::APP_NAME,
                         brand::APP_SYMBOL,
                         brand::APP_ID,
-                        brand::APP_VERSION,
+                        brand::version_tag(),
                         brand::APP_CATEGORY,
                         brand::APP_TYPE
                     ),
