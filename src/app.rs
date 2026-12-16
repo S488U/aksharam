@@ -27,7 +27,7 @@ use gpui_kit::component::{
 use gpui_kit::{
     Action, Animation, AnimationExt as _, AnyElement, App, AppContext as _, ClipboardItem, Context,
     Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement as _, PathPromptOptions, Render, ScrollHandle, SharedString,
+    ParentElement as _, PathPromptOptions, Pixels, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled, Subscription, WeakEntity, Window, actions, div,
     linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px,
 };
@@ -1362,11 +1362,14 @@ impl NotePadApp {
                 .overflow_hidden()
                 .entrance(DialogEntrance::Fade)
                 .centered()
-                .child(settings_view.clone())
+                .content({
+                    let settings_view = settings_view.clone();
+                    move |content, _, _| content.p_0().gap_0().child(settings_view.clone())
+                })
         });
     }
 
-    fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_sidebar(&self, bottom_left_radius: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let vault_root = self.config.active_vault_dir();
         let vault_label = vault_root
@@ -1384,6 +1387,7 @@ impl NotePadApp {
             .flex_shrink_0()
             .h_full()
             .bg(theme.sidebar)
+            .rounded_bl(bottom_left_radius)
             .border_r_1()
             .border_color(theme.sidebar_border)
             .text_color(theme.sidebar_foreground)
@@ -1688,6 +1692,7 @@ impl NotePadApp {
                     .bottom_0()
                     .left_0()
                     .right_0()
+                    .rounded_bl(bottom_left_radius)
                     .child(
                         div().h(px(28.)).w_full().bg(linear_gradient(
                             180.,
@@ -1696,7 +1701,12 @@ impl NotePadApp {
                         )),
                     )
                     .child(
-                        div().bg(theme.sidebar).px_2().pb_2().child(
+                        div()
+                            .bg(theme.sidebar)
+                            .rounded_bl(bottom_left_radius)
+                            .px_2()
+                            .pb_2()
+                            .child(
                             h_flex()
                                 .id("sb-settings")
                                 .w_full()
@@ -2917,10 +2927,12 @@ impl Render for SettingsView {
                 .into_any_element(),
         };
 
+        let dialog_radius = theme.radius_lg;
+
         h_flex()
             .w_full()
-            .h(px(600.))
-            .rounded(theme.radius_lg)
+            .h(px(580.))
+            .rounded(dialog_radius)
             .overflow_hidden()
             // Left Navigation Rail
             .child(
@@ -2929,6 +2941,8 @@ impl Render for SettingsView {
                     .h_full()
                     .flex_shrink_0()
                     .bg(theme.sidebar)
+                    .rounded_tl(dialog_radius)
+                    .rounded_bl(dialog_radius)
                     .border_r_1()
                     .border_color(theme.sidebar_border)
                     .p_4()
@@ -3013,10 +3027,13 @@ impl Render for SettingsView {
                     .min_w_0()
                     .h_full()
                     .bg(theme.background)
+                    .rounded_tr(dialog_radius)
+                    .rounded_br(dialog_radius)
                     .child(
                         h_flex()
                             .px_6()
                             .py_4()
+                            .rounded_tr(dialog_radius)
                             .border_b_1()
                             .border_color(theme.border)
                             .items_start()
@@ -3045,6 +3062,7 @@ impl Render for SettingsView {
                         div()
                             .flex_1()
                             .min_h_0()
+                            .rounded_br(dialog_radius)
                             .overflow_y_scrollbar()
                             .px_6()
                             .py_3()
@@ -3137,14 +3155,14 @@ impl Focusable for NotePadApp {
 
 impl Render for NotePadApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let radii = window_corner_radii(window, cx);
         let sidebar_el = if self.config.sidebar_open {
-            Some(self.render_sidebar(cx))
+            Some(self.render_sidebar(radii.bottom_left, cx))
         } else {
             None
         };
         let sidebar_open = sidebar_el.is_some();
         let theme = cx.theme();
-        let radii = window_corner_radii(window, cx);
         let active_tab = self.active_tab();
         let stats = active_tab.map(|t| t.stats).unwrap_or_default();
         let active_title = active_tab
@@ -3264,6 +3282,8 @@ impl Render for NotePadApp {
             .child(
                 TitleBar::new()
                     .h(px(46.))
+                    .rounded_tl(radii.top_left)
+                    .rounded_tr(radii.top_right)
                     .on_close_window(move |_, window, cx| {
                         view.update(cx, |this, cx| this.flush_on_exit(cx));
                         window.remove_window();
