@@ -104,7 +104,7 @@ pub const THEME_PRESETS: &[ThemePreset] = &[
         border: 0x2e2e2e,
         foreground: 0xe5e5e5,
         muted_foreground: 0x909090,
-        accent: 0xd4d4d4,
+        accent: 0x3b82f6,
     },
     ThemePreset {
         id: "nord",
@@ -346,8 +346,16 @@ pub fn apply_resolved_theme(
         theme.colors.scrollbar_thumb = hex_color(palette.muted_foreground).opacity(0.28);
         theme.colors.scrollbar_thumb_hover = hex_color(palette.muted_foreground).opacity(0.65);
         if palette.is_dark {
-            theme.colors.switch = hex_color(shift_hex(palette.surface, 26));
-            theme.colors.switch_thumb = hex_color(0xf5f5f5);
+            if accent_fg == 0x18181b {
+                theme.colors.switch = hex_color(0x6b7280);
+                theme.colors.switch_thumb = hex_color(0x18181b);
+            } else {
+                theme.colors.switch = hex_color(shift_hex(palette.surface, 22));
+                theme.colors.switch_thumb = hex_color(0xf5f5f5);
+            }
+        } else if accent_fg == 0x18181b {
+            theme.colors.switch = hex_color(0xa1a1aa);
+            theme.colors.switch_thumb = hex_color(0x18181b);
         }
     });
 
