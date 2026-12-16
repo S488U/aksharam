@@ -1,3 +1,4 @@
+use gpui_kit::component::scroll::ScrollbarMode;
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{App, BorrowAppContext as _, Hsla, SharedString, Window, px, rgb};
 use serde::{Deserialize, Serialize};
@@ -341,21 +342,30 @@ pub fn apply_resolved_theme(
         theme.colors.primary = hex_color(palette.accent);
         theme.colors.primary_hover = hex_color(accent_hover);
         theme.colors.primary_foreground = hex_color(accent_fg);
+        theme.colors.ring = hex_color(palette.accent).opacity(0.55);
+        theme.colors.scrollbar_thumb = hex_color(palette.muted_foreground).opacity(0.28);
+        theme.colors.scrollbar_thumb_hover = hex_color(palette.muted_foreground).opacity(0.65);
         if palette.is_dark {
             theme.colors.switch = hex_color(shift_hex(palette.surface, 26));
             theme.colors.switch_thumb = hex_color(0xf5f5f5);
         }
     });
 
+    Theme::set_scrollbar_mode(ScrollbarMode::Always, cx);
+
     if cx.has_global::<gpui_kit::base::Theme>() {
         cx.update_global::<gpui_kit::base::Theme, _>(|base_theme, _| {
             let fast_motion = base_theme
                 .scrollbar
                 .motion()
-                .with_idle(Duration::from_millis(650))
-                .with_enter(Duration::from_millis(120))
-                .with_exit(Duration::from_millis(220));
-            base_theme.scrollbar = base_theme.scrollbar.clone().with_motion(fast_motion);
+                .with_idle(Duration::from_millis(500))
+                .with_enter(Duration::from_millis(100))
+                .with_exit(Duration::from_millis(150));
+            base_theme.scrollbar = base_theme
+                .scrollbar
+                .clone()
+                .with_mode(gpui_kit::base::ScrollbarMode::Always)
+                .with_motion(fast_motion);
         });
     }
 }
