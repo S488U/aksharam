@@ -2,6 +2,7 @@ mod app;
 mod config;
 mod editor_tab;
 mod fs_util;
+mod markdown;
 mod session;
 mod shortcuts;
 mod stats;
@@ -9,14 +10,54 @@ mod themes;
 mod vault;
 
 use app::{NotePadApp, register_keybindings};
-use gpui_kit::component::TitleBar;
-use gpui_kit::{AppContext as _, TaskExt as _, WindowBounds, WindowDecorations, WindowOptions, px, size};
+use gpui_kit::assets::AllAssets;
+use gpui_kit::component::{ActiveTheme as _, TitleBar, set_icon_resolver};
+use gpui_kit::{
+    AppContext as _, AssetSource, Result as GpuiResult, SharedString, TaskExt as _, WindowBounds,
+    WindowDecorations, WindowOptions, px, size,
+};
+use std::borrow::Cow;
+
+const DARK_THIN_PREFIX: &str = "dark_thin/";
+
+struct ThemeAwareAssets;
+
+impl AssetSource for ThemeAwareAssets {
+    fn load(&self, path: &str) -> GpuiResult<Option<Cow<'static, [u8]>>> {
+        if let Some(inner_path) = path.strip_prefix(DARK_THIN_PREFIX) {
+            let Some(bytes) = AllAssets.load(inner_path)? else {
+                return Ok(None);
+            };
+            if inner_path.ends_with(".svg")
+                && let Ok(svg) = std::str::from_utf8(&bytes)
+            {
+                let thinned = svg
+                    .replace("stroke-width=\"2\"", "stroke-width=\"1.45\"")
+                    .replace("stroke-width='2'", "stroke-width='1.45'");
+                return Ok(Some(Cow::Owned(thinned.into_bytes())));
+            }
+            return Ok(Some(bytes));
+        }
+        AllAssets.load(path)
+    }
+
+    fn list(&self, path: &str) -> GpuiResult<Vec<SharedString>> {
+        AllAssets.list(path)
+    }
+}
 
 fn main() {
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::AllAssets)
+        .with_assets(ThemeAwareAssets)
         .run(|cx| {
             gpui_kit::init(cx);
+            set_icon_resolver(cx, |path, cx| {
+                if cx.theme().mode.is_dark() && path.ends_with(".svg") {
+                    Some(format!("{DARK_THIN_PREFIX}{path}").into())
+                } else {
+                    None
+                }
+            });
             register_keybindings(cx);
 
             let bounds = WindowBounds::centered(None, size(px(1160.), px(760.)), cx);

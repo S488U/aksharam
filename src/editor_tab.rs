@@ -1,4 +1,5 @@
 use crate::config::AppConfig;
+use crate::markdown::{is_markdown_path, is_markdown_title};
 use crate::stats::{TextStats, compute_stats};
 use gpui_kit::component::input::{EditorState, Position};
 use gpui_kit::{App, Entity, Subscription, Window};
@@ -92,5 +93,25 @@ impl TabDocument {
     pub fn mark_clean_on_disk(&mut self) {
         self.dirty = false;
         self.last_disk_save_revision = self.edit_revision;
+    }
+
+    pub fn is_markdown(&self) -> bool {
+        is_markdown_path(self.file_path.as_deref())
+            || (self.file_path.is_none()
+                && self.custom_title.as_deref().is_some_and(is_markdown_title))
+    }
+
+    pub fn sync_markdown_mode(&self, cx: &mut App) {
+        let lang = if self.is_markdown() {
+            "markdown"
+        } else {
+            "plaintext"
+        };
+        let needs_update = self.editor.read(cx).language_name().as_ref() != lang;
+        if needs_update {
+            self.editor.update(cx, |editor, cx| {
+                editor.set_highlighter(lang, cx);
+            });
+        }
     }
 }
