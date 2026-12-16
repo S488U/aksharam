@@ -1,6 +1,7 @@
 use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::{App, Hsla, SharedString, Window, px, rgb};
+use gpui_kit::{App, BorrowAppContext as _, Hsla, SharedString, Window, px, rgb};
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CustomTheme {
@@ -303,9 +304,9 @@ pub fn apply_resolved_theme(
         if let Some(mono) = mono_font_override {
             theme.mono_font_family = mono;
         }
-        theme.radius = px(8.);
-        theme.radius_lg = px(12.);
-        theme.window_radius = px(12.);
+        theme.radius = px(6.);
+        theme.radius_lg = px(8.);
+        theme.window_radius = px(8.);
 
         let accent_fg = contrasting_fg(palette.accent);
         let accent_hover = shift_hex(palette.accent, if palette.is_dark { 14 } else { -14 });
@@ -345,6 +346,18 @@ pub fn apply_resolved_theme(
             theme.colors.switch_thumb = hex_color(0xf5f5f5);
         }
     });
+
+    if cx.has_global::<gpui_kit::base::Theme>() {
+        cx.update_global::<gpui_kit::base::Theme, _>(|base_theme, _| {
+            let fast_motion = base_theme
+                .scrollbar
+                .motion()
+                .with_idle(Duration::from_millis(650))
+                .with_enter(Duration::from_millis(120))
+                .with_exit(Duration::from_millis(220));
+            base_theme.scrollbar = base_theme.scrollbar.clone().with_motion(fast_motion);
+        });
+    }
 }
 
 #[cfg(test)]
