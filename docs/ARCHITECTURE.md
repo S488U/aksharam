@@ -3,8 +3,10 @@
 ## Module Overview
 
 - [src/main.rs](file:///home/sabbu/Projects/NotePad/src/main.rs): Application entry point, `AllAssets` registration, `WindowDecorations::Client` setup, and CLI file argument forwarding.
-- [src/app.rs](file:///home/sabbu/Projects/NotePad/src/app.rs): Root `NotePadApp` state & UI, keyboard shortcuts, `SettingsView` modal, inline header rename, Vault sidebar rendering, and debounced persistence loop.
-- [src/config.rs](file:///home/sabbu/Projects/NotePad/src/config.rs): Persistent JSON configuration (`$XDG_CONFIG_HOME/notepad/config.json`) managing theme, Vault path, default/last save directories, auto-save timing, editor typography, animations, and status bar visibility.
+- [src/app.rs](file:///home/sabbu/Projects/NotePad/src/app.rs): Root `NotePadApp` state & UI, `SettingsView` modal, inline header rename, Vault sidebar rendering, dialog spam guards (`file_dialog_open`), and debounced config/session persistence.
+- [src/themes.rs](file:///home/sabbu/Projects/NotePad/src/themes.rs): Built-in Light & Dark theme presets, custom accent color overrides, `CustomTheme` definitions, hex color parsing, and synchronized `Theme::update` application.
+- [src/shortcuts.rs](file:///home/sabbu/Projects/NotePad/src/shortcuts.rs): `ShortcutAction` registry, user override map (`ShortcutConfig`), keystroke validation (`KeyBinding::load`), and safe runtime re-registration preserving framework bindings.
+- [src/config.rs](file:///home/sabbu/Projects/NotePad/src/config.rs): Persistent JSON configuration (`$XDG_CONFIG_HOME/notepad/config.json`) managing theme preset/custom themes, accent override, Vault path, default/last save directories, auto-save timing, editor options (wrap, line numbers, indent guides), animations, status path visibility, and shortcuts.
 - [src/vault.rs](file:///home/sabbu/Projects/NotePad/src/vault.rs): Vault folder tree scanner (`scan_vault_tree`), filename validation (`validate_entry_name`), unique note creation, and safe rename helpers.
 - [src/session.rs](file:///home/sabbu/Projects/NotePad/src/session.rs): Low-wear session manifest and per-tab draft storage (`$XDG_DATA_HOME/notepad/session.json` + `drafts/<id>.txt`).
 - [src/editor_tab.rs](file:///home/sabbu/Projects/NotePad/src/editor_tab.rs): Per-tab document state (`TabDocument`) wrapping GPUI `EditorState`, dirty revision tracking, custom scratch titles, and live stats.
@@ -21,9 +23,9 @@
 
 Whenever a file is saved or opened, `record_saved_file_dir` updates `last_save_dir` so consecutive saves stay in the active folder without re-browsing.
 
-## SSD-Friendly Auto-Save & Session Persistence
+## SSD-Friendly Persistence & Non-Blocking UI
 
-1. **Debounced Timer**: Typing bumps `persistence_epoch` and schedules a background timer (`auto_save_delay_ms`, default `2500 ms`) instead of writing per keystroke.
-2. **Revision Check**: File-backed tabs only write to disk when `edit_revision != last_disk_save_revision`.
-3. **Content-Hash Drafts**: Clean file-backed tabs do not copy contents into `drafts/`. Dirty or untitled tabs hash their content (`content_hash`) and skip disk writes when the hash matches `persisted_draft_hash`.
-4. **Atomic Writes & Clean Exit**: Writes go through sibling `.tmp` + `sync_all()` + `rename()`, and pending state flushes cleanly on `Ctrl+Q` and `on_window_should_close`.
+1. **Debounced Config Writes**: UI toggles update in-memory state immediately and schedule `schedule_config_save` (`350 ms` debounce on a background executor) so `sync_all()` never stalls UI switches such as Monospace Font or Theme.
+2. **Debounced Session & Auto-Save**: Typing bumps `persistence_epoch` and schedules a background timer (`auto_save_delay_ms`, default `2500 ms`) instead of writing per keystroke.
+3. **Revision & Hash Gating**: File-backed tabs only write when `edit_revision != last_disk_save_revision`; clean file-backed tabs are not duplicated into `drafts/`, and dirty/untitled drafts skip writes when `content_hash` matches `persisted_draft_hash`.
+4. **Atomic Writes & Clean Exit**: Writes go through sibling `.tmp` + `sync_all()` + `rename()`, and pending state flushes synchronously on `Ctrl+Q` and `on_window_should_close`.
