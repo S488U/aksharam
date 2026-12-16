@@ -30,9 +30,9 @@ Implemented in [src/themes.rs](file:///home/sabbu/Projects/NotePad/src/themes.rs
 - **Editor Font**: Proportional system UI font by default for comfortable note-taking, with a **Monospace Font** switch (`cached_mono_font` resolved once at startup to eliminate toggle lag).
 - **Default Font Size**: `16 px` (adjustable between `12 px` and `28 px`).
 - **Consistent Corner Clipping**:
-  - `radius`: `8 px` (buttons, inputs, sidebar rows, floating status pill top-left corner)
-  - `radius_lg` / `window_radius`: `12 px` (client-decorated window frame and modal dialogs)
-  - Both the root window container and `Dialog` surfaces apply `.rounded(...)` paired with `.overflow_hidden()` so inner backgrounds never bleed square pixels behind rounded borders.
+  - `radius`: `6 px` (buttons, inputs, sidebar rows, floating status pill top-left corner)
+  - `radius_lg` / `window_radius`: `8 px` (crisp client-decorated window frame and modal dialogs)
+  - Root window corners (`TitleBar`, sidebar outer/inner/footer containers, editor canvas, corner status pill) and `SettingsView` rails (`rounded_tl/bl` + `rounded_tr/br` via `.content(...)`) apply matching corner radii so no child backgrounds bleed behind rounded borders.
 
 ---
 
@@ -40,23 +40,26 @@ Implemented in [src/themes.rs](file:///home/sabbu/Projects/NotePad/src/themes.rs
 
 ### Unified Header (`TitleBar`, `46 px`)
 - **Client-Side Decorations**: `WindowDecorations::Client` integrates Linux window controls directly into the header bar (`F11` toggles fullscreen via `window.toggle_fullscreen()`).
+- **Sidebar Toggle Icon**: Custom split-frame indicator icon matching active (`filled`) vs collapsed (`outlined`) sidebar state, with `.cursor_pointer()` across all interactive buttons and tabs.
 - **Event Isolation**: Left and right toolbar groups (`#tb-left-group`, `#tb-right-group`) stop click/mouse-down propagation so rapid double-clicks on buttons never bubble to `#title-bar`'s double-click maximize handler.
 - **Inline Editable Filename**: Clicking the active filename opens a borderless `Input` (`appearance(false)`, `bordered(false)`, `focus_bordered(false)`) with a subtle bottom accent line. `Enter` or blur commits, `Escape` cancels.
 
 ### Vault Sidebar (`248 px`, collapsible via `Ctrl+B`)
-- Displays the active Vault folder tree (expandable directories, New Note, New Folder, Refresh, right-click context menus).
+- Smoothly shrinks/expands width (`248 px <-> 0 px`, `180 ms` `ease_out_cubic`) alongside opacity inside an `overflow_hidden()` clipper so inner items never reflow awkwardly.
+- Displays the active Vault folder tree (expandable directories, New Note, New Folder, Refresh, right-click context menus). Creating a Vault note opens a deferred draft tab (`pending_save_dir`) without writing empty files on disk until content is entered or the note is renamed.
 - Scrollable area includes `pb_16` bottom clearance beneath a `28 px` vertical gradient fade (`transparent -> theme.sidebar`) above the pinned `Settings` row.
 
 ### Tab Bar (`TabVariant::Folder`)
 - Seamless Chrome-style folder tabs (`tab_active == background`) with `.menu(false)` (no overflow down-arrow), **Middle-Click** to close, inline `×` close button, dirty dot, and double-click on empty tab-strip space to maximize/restore.
 
-### Editor Canvas & Obsidian-Style Corner Status Pill
-- Full-bleed `Editor` with `px_8 pt_5 pb_10` margins, soft wrap on, line numbers and indentation guides off by default (`show_line_numbers`, `show_indent_guides`).
+### Editor Canvas, Scrollbars & Floating Find/Replace
+- Full-bleed edge-to-edge `Editor::new(&editor).large()` (`0 px` outer wrapper padding) so vertical and horizontal scrollbars sit flush against the pane edges, with snappy `gpui_base::Theme` scrollbar fade (`650 ms` idle + `220 ms` exit).
+- **Compact Floating Find & Replace Bar**: Custom top-right floating card (`#floating-find-bar`, `404 px` wide) driven by `EditorState`'s headless search APIs (`set_search_query`, `next_search_match`, `previous_search_match`, `replace_current_search_match`, `replace_all_search_matches`) with live `N/M` count, `Aa` case toggle, `ab` whole-word toggle, prev/next arrows, and collapsible Replace row (`Enter`/`Shift+Enter`/`Escape`).
 - **Bottom-Right Floating Pill**: Anchored at the bottom-right corner of the editor pane (`rounded_tl(8 px)`, hairline top/left border) showing word count, char count, `Ln X, Col Y`, and auto-save status icon.
 - **Optional File Path Pill**: Disabled by default (`show_status_bar_path = false`); toggleable in **Settings → Saving & Status**.
 
-### Two-Column Settings Modal (`880 × 600 px`)
-- Centered modal `Dialog` with `DialogEntrance::Fade`, `.p_0()`, `.overflow_hidden()`, top-right `×` close button, and no redundant bottom footer button.
+### Two-Column Settings Modal (`880 × 580 px`)
+- Centered modal `Dialog` with `DialogEntrance::Fade`, `.p_0()`, `.content(...)` zero-gap layout, top-right `×` close button, and no redundant bottom footer button.
 - **Left Rail (`216 px`)**: `Appearance`, `Themes & Accent`, `Vault & Files`, `Saving & Status`, `Shortcuts`, and `About` pinned at the bottom.
 - **Right Pane**: Section header with subtitle and scrollable body (`overflow_y_scrollbar()`).
 
