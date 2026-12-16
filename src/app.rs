@@ -12,6 +12,7 @@ use crate::vault::{
     unique_target_path, validate_entry_name,
 };
 use gpui_kit::assets::IconName as LucideIcon;
+use gpui_kit::base::animation::{ease_in_out_cubic, ease_out_cubic};
 use gpui_kit::base::input::{DiagnosticColors, Editor as BaseEditor, InputEditorStyle};
 use gpui_kit::base::{ReduceMotionPreference, set_reduce_motion_preference};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -27,7 +28,7 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, Theme, TitleBar,
-    WindowExt as _, animation::ease_out_cubic, h_flex, v_flex, window_corner_radii,
+    WindowExt as _, h_flex, v_flex, window_corner_radii,
 };
 use gpui_kit::{
     Action, Animation, AnimationExt as _, AnyElement, App, AppContext as _, ClipboardItem, Context,
@@ -182,6 +183,7 @@ pub struct NotePadApp {
     // Custom compact Find & Replace state
     search_open: bool,
     replace_open: bool,
+    search_anim_epoch: u64,
     search_case_sensitive: bool,
     search_whole_word: bool,
     search_input: Entity<InputState>,
@@ -248,6 +250,7 @@ impl NotePadApp {
             status_hint: None,
             search_open: false,
             replace_open: false,
+            search_anim_epoch: 0,
             search_case_sensitive: false,
             search_whole_word: false,
             search_input,
@@ -645,6 +648,9 @@ impl NotePadApp {
     // --- Compact Floating Find & Replace ---
 
     fn open_find_bar(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.search_open {
+            self.search_anim_epoch = self.search_anim_epoch.wrapping_add(1);
+        }
         self.search_open = true;
         if replace {
             self.replace_open = true;
@@ -766,7 +772,7 @@ impl NotePadApp {
             format!("{current_match}/{total_matches}")
         };
 
-        v_flex()
+        let bar = v_flex()
             .id("floating-find-bar")
             .occlude()
             .absolute()
@@ -929,8 +935,18 @@ impl NotePadApp {
                                 })),
                         ),
                 )
-            })
+            });
+
+        if self.config.animations_enabled && self.search_anim_epoch > 0 {
+            bar.with_animation(
+                ("find-bar-in", self.search_anim_epoch),
+                Animation::new(Duration::from_millis(160)).with_easing(ease_out_cubic),
+                |this, delta| this.opacity(0.2 + 0.8 * delta).mt(px(-6.0 * (1.0 - delta))),
+            )
             .into_any_element()
+        } else {
+            bar.into_any_element()
+        }
     }
 
     fn open_files_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2396,19 +2412,20 @@ impl NotePadApp {
                     ),
             );
 
+        let inner = sidebar;
         let outer = div()
             .h_full()
             .flex_shrink_0()
             .overflow_hidden()
-            .rounded_bl(bottom_left_radius)
-            .child(sidebar);
+            .rounded_bl(bottom_left_radius);
 
         if animations_on && self.sidebar_anim_epoch > 0 {
             let opening = self.config.sidebar_open;
             outer
+                .child(inner)
                 .with_animation(
                     ("sidebar-slide", self.sidebar_anim_epoch),
-                    Animation::new(Duration::from_millis(180)).with_easing(ease_out_cubic),
+                    Animation::new(Duration::from_millis(220)).with_easing(ease_in_out_cubic),
                     move |this, delta| {
                         let t = if opening { delta } else { 1.0 - delta };
                         this.w(px(248. * t)).opacity(t)
@@ -2416,7 +2433,7 @@ impl NotePadApp {
                 )
                 .into_any_element()
         } else if self.config.sidebar_open {
-            outer.w(px(248.)).into_any_element()
+            outer.w(px(248.)).child(inner).into_any_element()
         } else {
             div().w(px(0.)).h_full().into_any_element()
         }
@@ -2463,6 +2480,7 @@ enum SettingsSection {
 struct SettingsView {
     app: Entity<NotePadApp>,
     section: SettingsSection,
+    section_anim_epoch: u64,
     accent_input: Entity<InputState>,
     // Custom Theme Builder inputs
     ct_name: Entity<InputState>,
@@ -2540,6 +2558,7 @@ impl SettingsView {
         Self {
             app,
             section: SettingsSection::Appearance,
+            section_anim_epoch: 0,
             accent_input,
             ct_name,
             ct_bg,
@@ -2588,9 +2607,12 @@ impl SettingsView {
                     .hover(|s| s.bg(theme.sidebar_accent.opacity(0.6)))
             })
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.section = target;
-                this.recording_shortcut = None;
-                cx.notify();
+                if this.section != target {
+                    this.section = target;
+                    this.section_anim_epoch = this.section_anim_epoch.wrapping_add(1);
+                    this.recording_shortcut = None;
+                    cx.notify();
+                }
             }))
             .when(active, |this| {
                 this.child(
@@ -3805,7 +3827,19 @@ impl Render for SettingsView {
                             .overflow_y_scrollbar()
                             .px_6()
                             .py_3()
-                            .child(body_content),
+                            .child(if cfg.animations_enabled && self.section_anim_epoch > 0 {
+                                div()
+                                    .child(body_content)
+                                    .with_animation(
+                                        ("settings-tab-fade", self.section_anim_epoch),
+                                        Animation::new(Duration::from_millis(150))
+                                            .with_easing(ease_out_cubic),
+                                        |this, delta| this.opacity(0.35 + 0.65 * delta),
+                                    )
+                                    .into_any_element()
+                            } else {
+                                body_content
+                            }),
                     ),
             )
     }
