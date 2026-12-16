@@ -4893,6 +4893,7 @@ impl Render for NotePadApp {
                             .child(
                                 h_flex()
                                     .id("tb-right-group")
+                                    .h_full()
                                     .gap_1()
                                     .items_center()
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {

@@ -121,7 +121,7 @@ impl Element for EdgeWindowControls {
         let total_w: Pixels = specs.iter().fold(px(0.), |acc, (_, w)| acc + *w);
         let mut style = gpui_kit::Style::default();
         style.size.width = total_w.into();
-        style.size.height = gpui_kit::relative(1.).into();
+        style.size.height = px(46.).into();
         style.flex_shrink = 0.0;
         (window.request_layout(style, [], cx), specs)
     }
@@ -365,5 +365,29 @@ mod tests {
         assert!(contains_inclusive(hit, point(px(1004.), px(-2.))));
         assert!(contains_inclusive(hit, point(px(958.), px(45.))));
         assert!(!contains_inclusive(hit, point(px(957.), px(20.))));
+    }
+
+    #[test]
+    fn adjacent_slots_leave_no_dead_gaps_between_controls() {
+        let min_slot = Bounds::new(point(px(886.), px(0.)), size(px(36.), px(46.)));
+        let max_slot = Bounds::new(point(px(922.), px(0.)), size(px(36.), px(46.)));
+        let close_slot = Bounds::new(point(px(958.), px(0.)), size(px(42.), px(46.)));
+
+        let min_hit = expand_control_hit_bounds(min_slot, false, px(6.), px(8.));
+        let max_hit = expand_control_hit_bounds(max_slot, false, px(6.), px(8.));
+        let close_hit = expand_control_hit_bounds(close_slot, true, px(6.), px(8.));
+
+        // Every x across all 3 buttons hits one of the slots even at y = 0 or y = 45.
+        for x in 886..=1004 {
+            for y in [0.0f32, 2.0, 23.0, 45.0] {
+                let p = point(px(x as f32), px(y));
+                assert!(
+                    contains_inclusive(min_hit, p)
+                        || contains_inclusive(max_hit, p)
+                        || contains_inclusive(close_hit, p),
+                    "dead spot at ({x}, {y})"
+                );
+            }
+        }
     }
 }
