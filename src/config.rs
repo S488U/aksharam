@@ -49,6 +49,8 @@ pub struct AppConfig {
     pub word_wrap: bool,
     /// Show line numbers in the editor gutter.
     pub show_line_numbers: bool,
+    /// Show indentation guide lines in the editor (off by default).
+    pub show_indent_guides: bool,
     /// Show the left Vault sidebar.
     pub sidebar_open: bool,
     /// Use monospace font instead of proportional UI font.
@@ -78,6 +80,7 @@ impl Default for AppConfig {
             restore_session: true,
             word_wrap: true,
             show_line_numbers: false,
+            show_indent_guides: false,
             sidebar_open: true,
             monospace_font: false,
             animations_enabled: true,

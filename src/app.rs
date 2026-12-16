@@ -52,6 +52,7 @@ actions!(
         ToggleTheme,
         ToggleWordWrap,
         ToggleLineNumbers,
+        ToggleIndentGuides,
         OpenSettings,
         ZoomIn,
         ZoomOut,
@@ -201,11 +202,13 @@ impl NotePadApp {
 
         let word_wrap = self.config.word_wrap;
         let show_line_numbers = self.config.show_line_numbers;
+        let show_indent_guides = self.config.show_indent_guides;
         let editor = cx.new(|cx| {
             let mut state = EditorState::new(window, cx)
                 .searchable(true)
                 .soft_wrap(word_wrap)
                 .line_number(show_line_numbers)
+                .indent_guides(show_indent_guides)
                 .placeholder("Start writing...");
             if !content.is_empty() {
                 state.set_value(content, window, cx);
@@ -1218,6 +1221,15 @@ impl NotePadApp {
         cx.notify();
     }
 
+    fn toggle_indent_guides(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.config.show_indent_guides = !self.config.show_indent_guides;
+        for tab in &self.tabs {
+            tab.apply_editor_config(&self.config, window, cx);
+        }
+        let _ = self.config.save();
+        cx.notify();
+    }
+
     fn adjust_font_size(&mut self, delta: f32, cx: &mut Context<Self>) {
         self.config.font_size = (self.config.font_size + delta).clamp(12.0, 28.0);
         let _ = self.config.save();
@@ -1910,6 +1922,7 @@ impl Render for SettingsView {
         let view_dark = view.clone();
         let view_wrap = view.clone();
         let view_lines = view.clone();
+        let view_guides = view.clone();
         let view_mono = view.clone();
         let view_anim = view.clone();
         let view_zoom_out = view.clone();
@@ -2037,6 +2050,19 @@ impl Render for SettingsView {
                         .on_change(move |_, window, cx| {
                             view_lines.update(cx, |this, cx| {
                                 this.toggle_line_numbers(window, cx);
+                            });
+                        }),
+                ))
+                .child(setting_row(
+                    "Indentation Guides",
+                    "Show subtle vertical lines indicating code/text indentation",
+                    &theme,
+                    true,
+                    Switch::new("setting-indent-guides")
+                        .checked(cfg.show_indent_guides)
+                        .on_change(move |_, window, cx| {
+                            view_guides.update(cx, |this, cx| {
+                                this.toggle_indent_guides(window, cx);
                             });
                         }),
                 ))
@@ -2935,6 +2961,9 @@ impl Render for NotePadApp {
             }))
             .on_action(cx.listener(|this, _: &ToggleLineNumbers, window, cx| {
                 this.toggle_line_numbers(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleIndentGuides, window, cx| {
+                this.toggle_indent_guides(window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 this.open_settings_sheet(window, cx);

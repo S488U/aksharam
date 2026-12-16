@@ -84,6 +84,7 @@ impl TabDocument {
         self.editor.update(cx, |editor, cx| {
             editor.set_soft_wrap(config.word_wrap, window, cx);
             editor.set_line_number(config.show_line_numbers, window, cx);
+            editor.set_indent_guides(config.show_indent_guides, window, cx);
         });
     }
 
