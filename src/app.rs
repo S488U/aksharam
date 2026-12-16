@@ -1196,8 +1196,8 @@ impl NotePadApp {
 
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.config.sidebar_open = !self.config.sidebar_open;
+        self.sidebar_anim_epoch = self.sidebar_anim_epoch.wrapping_add(1);
         if self.config.sidebar_open {
-            self.sidebar_anim_epoch = self.sidebar_anim_epoch.wrapping_add(1);
             self.refresh_vault_tree();
         }
         self.schedule_config_save(cx);
@@ -1730,16 +1730,29 @@ impl NotePadApp {
                     ),
             );
 
-        if animations_on {
-            sidebar
+        let outer = div()
+            .h_full()
+            .flex_shrink_0()
+            .overflow_hidden()
+            .rounded_bl(bottom_left_radius)
+            .child(sidebar);
+
+        if animations_on && self.sidebar_anim_epoch > 0 {
+            let opening = self.config.sidebar_open;
+            outer
                 .with_animation(
-                    ("sidebar-reveal", self.sidebar_anim_epoch),
+                    ("sidebar-slide", self.sidebar_anim_epoch),
                     Animation::new(Duration::from_millis(180)).with_easing(ease_out_cubic),
-                    |this, delta| this.opacity(delta),
+                    move |this, delta| {
+                        let t = if opening { delta } else { 1.0 - delta };
+                        this.w(px(248. * t)).opacity(t)
+                    },
                 )
                 .into_any_element()
+        } else if self.config.sidebar_open {
+            outer.w(px(248.)).into_any_element()
         } else {
-            sidebar.into_any_element()
+            div().w(px(0.)).h_full().into_any_element()
         }
     }
 }
@@ -3156,12 +3169,13 @@ impl Focusable for NotePadApp {
 impl Render for NotePadApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let radii = window_corner_radii(window, cx);
-        let sidebar_el = if self.config.sidebar_open {
+        let sidebar_open = self.config.sidebar_open;
+        let sidebar_el = if sidebar_open || (self.config.animations_enabled && self.sidebar_anim_epoch > 0)
+        {
             Some(self.render_sidebar(radii.bottom_left, cx))
         } else {
             None
         };
-        let sidebar_open = sidebar_el.is_some();
         let theme = cx.theme();
         let active_tab = self.active_tab();
         let stats = active_tab.map(|t| t.stats).unwrap_or_default();
@@ -3305,22 +3319,39 @@ impl Render for NotePadApp {
                                     .on_click(|_, _, cx| {
                                         cx.stop_propagation();
                                     })
-                                    .child(
+                                    .child({
+                                        let icon_color = theme.foreground.opacity(0.8);
                                         Button::new("tb-sidebar")
                                             .ghost()
-                                            .icon(
-                                                Icon::new(if self.config.sidebar_open {
-                                                    IconName::PanelLeftClose
-                                                } else {
-                                                    IconName::PanelLeftOpen
-                                                })
-                                                .size(px(18.)),
-                                            )
+                                            .cursor_pointer()
                                             .tooltip("Toggle Vault Sidebar (Ctrl+B)")
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.toggle_sidebar(cx);
-                                            })),
-                                    )
+                                            }))
+                                            .child(
+                                                h_flex()
+                                                    .w(px(17.))
+                                                    .h(px(14.))
+                                                    .p(px(2.))
+                                                    .rounded(px(3.5))
+                                                    .border(px(1.5))
+                                                    .border_color(icon_color)
+                                                    .items_center()
+                                                    .child(
+                                                        div()
+                                                            .w(px(4.5))
+                                                            .h_full()
+                                                            .rounded(px(1.5))
+                                                            .when(sidebar_open, |this| {
+                                                                this.bg(icon_color)
+                                                            })
+                                                            .when(!sidebar_open, |this| {
+                                                                this.border_1()
+                                                                    .border_color(icon_color.opacity(0.65))
+                                                            }),
+                                                    ),
+                                            )
+                                    })
                                     .child(
                                         Button::new("tb-open")
                                             .ghost()
