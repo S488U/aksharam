@@ -12,12 +12,16 @@ use crate::vault::{
     validate_entry_name,
 };
 use gpui_kit::assets::IconName as LucideIcon;
+use gpui_kit::base::input::{DiagnosticColors, Editor as BaseEditor, InputEditorStyle};
 use gpui_kit::base::{ReduceMotionPreference, set_reduce_motion_preference};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogEntrance, DialogFooter};
-use gpui_kit::component::input::{Editor, EditorState, Escape, Input, InputEvent, InputState};
+use gpui_kit::component::input::{
+    EditorState, Escape, GutterStyle, Input, InputEvent, InputState, default_context_menu,
+};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_kit::component::native_menu::NativeMenu;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::{Tab, TabBar};
@@ -27,10 +31,10 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     Action, Animation, AnimationExt as _, AnyElement, App, AppContext as _, ClipboardItem, Context,
-    Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement as _, PathPromptOptions, Pixels, Render, ScrollHandle, SharedString,
+    Edges, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyDownEvent,
+    MouseButton, ParentElement as _, PathPromptOptions, Pixels, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled, Subscription, WeakEntity, Window, actions, div,
-    linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px,
+    linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px, relative,
 };
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -264,6 +268,9 @@ impl NotePadApp {
             if !content.is_empty() {
                 state.set_value(content, window, cx);
             }
+            state.on_context_menu(std::rc::Rc::new(|_, capabilities, position, window, cx| {
+                default_context_menu(NativeMenu::new(), capabilities).show(position, window, cx);
+            }));
             state
         });
 
@@ -2463,6 +2470,7 @@ impl Render for SettingsView {
         let view_wrap = view.clone();
         let view_lines = view.clone();
         let view_guides = view.clone();
+        let view_padding = view.clone();
         let view_mono = view.clone();
         let view_anim = view.clone();
         let view_zoom_out = view.clone();
@@ -2611,6 +2619,22 @@ impl Render for SettingsView {
                         .on_change(move |_, window, cx| {
                             view_guides.update(cx, |this, cx| {
                                 this.toggle_indent_guides(window, cx);
+                            });
+                        }),
+                ))
+                .child(setting_row(
+                    "Editor Margins",
+                    "Keep comfortable reading space around text (scrollbars stay at pane edge)",
+                    &theme,
+                    true,
+                    Switch::new("setting-editor-padding")
+                        .cursor_pointer()
+                        .checked(cfg.editor_padding)
+                        .on_change(move |checked, _, cx| {
+                            view_padding.update(cx, |this, cx| {
+                                this.config.editor_padding = *checked;
+                                this.schedule_config_save(cx);
+                                cx.notify();
                             });
                         }),
                 ))
@@ -3623,6 +3647,48 @@ impl Render for NotePadApp {
         } else {
             None
         };
+        if let Some(active_editor) = self.tabs.get(self.active_tab).map(|t| t.editor.clone()) {
+            let editor_style = {
+                let t = cx.theme();
+                InputEditorStyle {
+                    foreground: t.foreground,
+                    muted_foreground: t.muted_foreground,
+                    background: t
+                        .highlight_theme
+                        .style
+                        .editor_background
+                        .unwrap_or(t.background),
+                    border: t.border,
+                    selection: t.selection,
+                    caret: t.caret,
+                    diagnostics: DiagnosticColors::default(),
+                    highlight_styles: t.highlight_theme.clone(),
+                    editor_invisible: t.highlight_theme.style.editor_invisible,
+                    editor_active_line: t.highlight_theme.style.editor_active_line,
+                    editor_gutter_background: t.highlight_theme.style.editor_gutter_background,
+                    fold_icon_renderer: None,
+                }
+            };
+            let paddings = if self.config.editor_padding {
+                Edges {
+                    top: px(20.),
+                    right: px(32.),
+                    bottom: px(40.),
+                    left: px(32.),
+                }
+            } else {
+                Edges {
+                    top: px(8.),
+                    right: px(10.),
+                    bottom: px(12.),
+                    left: px(10.),
+                }
+            };
+            active_editor.update(cx, |state, _| {
+                state.set_editor_style(editor_style);
+                state.set_editor_paddings(paddings);
+            });
+        }
         let theme = cx.theme();
         let active_tab = self.active_tab();
         let stats = active_tab.map(|t| t.stats).unwrap_or_default();
@@ -4167,13 +4233,18 @@ impl Render for NotePadApp {
                                         active_tab.map(|t| t.editor.clone()),
                                         |this, editor| {
                                             this.child(
-                                                Editor::new(&editor)
-                                                    .large()
+                                                div()
                                                     .size_full()
-                                                    .appearance(false)
-                                                    .bordered(false)
+                                                    .line_height(relative(1.5))
                                                     .font_family(editor_font.clone())
-                                                    .text_size(px(self.config.font_size)),
+                                                    .text_size(px(self.config.font_size))
+                                                    .text_color(theme.foreground)
+                                                    .child(
+                                                        BaseEditor::new(&editor)
+                                                            .with_line_number_renderer(
+                                                                GutterStyle::default(),
+                                                            ),
+                                                    ),
                                             )
                                         },
                                     )

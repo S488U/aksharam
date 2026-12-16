@@ -52,6 +52,8 @@ pub struct AppConfig {
     pub show_line_numbers: bool,
     /// Show indentation guide lines in the editor (off by default).
     pub show_indent_guides: bool,
+    /// Use generous inner text padding in the editor canvas (on by default).
+    pub editor_padding: bool,
     /// Show the left Vault sidebar.
     pub sidebar_open: bool,
     /// Use monospace font instead of proportional UI font.
@@ -84,6 +86,7 @@ impl Default for AppConfig {
             word_wrap: true,
             show_line_numbers: false,
             show_indent_guides: false,
+            editor_padding: true,
             sidebar_open: true,
             monospace_font: false,
             animations_enabled: true,
