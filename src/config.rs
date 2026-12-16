@@ -180,15 +180,36 @@ impl AppConfig {
     }
 
     pub fn config_file_path() -> PathBuf {
-        if let Some(proj) = ProjectDirs::from("io", "sabbu", "NotePad") {
+        if let Some(proj) = ProjectDirs::from(
+            crate::brand::XDG_QUALIFIER,
+            crate::brand::XDG_ORG,
+            crate::brand::XDG_APP,
+        ) {
             return proj.config_dir().join("config.json");
         }
-        PathBuf::from(".notepad_config.json")
+        PathBuf::from(".aksharam_config.json")
+    }
+
+    fn legacy_config_file_path() -> Option<PathBuf> {
+        ProjectDirs::from(
+            crate::brand::LEGACY_XDG_QUALIFIER,
+            crate::brand::LEGACY_XDG_ORG,
+            crate::brand::LEGACY_XDG_APP,
+        )
+        .map(|proj| proj.config_dir().join("config.json"))
     }
 
     pub fn load() -> Self {
         let path = Self::config_file_path();
-        Self::load_from(&path)
+        if path.exists() {
+            return Self::load_from(&path);
+        }
+        if let Some(legacy) = Self::legacy_config_file_path()
+            && legacy.exists()
+        {
+            return Self::load_from(&legacy);
+        }
+        Self::default()
     }
 
     pub fn load_from(path: &Path) -> Self {
@@ -219,7 +240,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("notepad_cfg_{name}_{nanos}"));
+        let dir = std::env::temp_dir().join(format!("aksharam_cfg_{name}_{nanos}"));
         fs::create_dir_all(&dir).unwrap();
         dir
     }

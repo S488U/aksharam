@@ -214,6 +214,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "aksharam"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "directories",
+ "gpui-kit",
+ "notify",
+ "ropey",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "aligned"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4193,20 +4207,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b11ce00d2594068e8a27c9146fdc5cf9f3ac38eb42c7cd34d05fea618873ac9f"
 dependencies = [
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "notepad"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-channel",
- "directories",
- "gpui-kit",
- "notify",
- "ropey",
- "serde",
- "serde_json",
 ]
 
 [[package]]

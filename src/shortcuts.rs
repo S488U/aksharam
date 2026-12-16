@@ -154,7 +154,7 @@ impl ShortcutConfig {
     }
 }
 
-/// Validates and re-registers all `notepad::*` keybindings while keeping GPUI Component's
+/// Validates and re-registers all `aksharam::*` keybindings while keeping GPUI Component's
 /// built-in bindings (Input, Dialog, Menu, Sheet, etc.) intact.
 pub fn apply_keybindings<F>(shortcuts: &ShortcutConfig, cx: &mut App, make_action: F)
 where
@@ -164,7 +164,7 @@ where
         .key_bindings()
         .borrow()
         .bindings()
-        .filter(|b| !b.action().name().starts_with("notepad::"))
+        .filter(|b| !b.action().name().starts_with("aksharam::"))
         .cloned()
         .collect();
 

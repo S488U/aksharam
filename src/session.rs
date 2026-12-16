@@ -44,11 +44,34 @@ pub struct SessionStore {
 
 impl SessionStore {
     pub fn default_store() -> Self {
-        let data_dir = if let Some(proj) = ProjectDirs::from("io", "sabbu", "NotePad") {
+        let data_dir = if let Some(proj) = ProjectDirs::from(
+            crate::brand::XDG_QUALIFIER,
+            crate::brand::XDG_ORG,
+            crate::brand::XDG_APP,
+        ) {
             proj.data_dir().to_path_buf()
         } else {
-            PathBuf::from(".notepad_data")
+            PathBuf::from(".aksharam_data")
         };
+        if !data_dir.join("session.json").exists()
+            && let Some(legacy_proj) = ProjectDirs::from(
+                crate::brand::LEGACY_XDG_QUALIFIER,
+                crate::brand::LEGACY_XDG_ORG,
+                crate::brand::LEGACY_XDG_APP,
+            )
+        {
+            let legacy_dir = legacy_proj.data_dir();
+            if legacy_dir.join("session.json").exists() {
+                let _ = fs::create_dir_all(data_dir.join("drafts"));
+                let _ = fs::copy(legacy_dir.join("session.json"), data_dir.join("session.json"));
+                if let Ok(entries) = fs::read_dir(legacy_dir.join("drafts")) {
+                    for entry in entries.flatten() {
+                        let dest = data_dir.join("drafts").join(entry.file_name());
+                        let _ = fs::copy(entry.path(), dest);
+                    }
+                }
+            }
+        }
         Self { data_dir }
     }
 

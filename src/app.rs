@@ -1,3 +1,4 @@
+use crate::brand;
 use crate::config::{AppConfig, AppThemeMode};
 use crate::edge_scrollbar::EdgeScrollbar;
 use crate::editor_tab::TabDocument;
@@ -41,7 +42,7 @@ use gpui_kit::{
     Decorations, Edges, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
     KeyDownEvent, MouseButton, MouseUpEvent, ParentElement as _, PathPromptOptions, Pixels, Render,
     ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
-    UniformListScrollHandle, WeakEntity, Window, actions, div, linear_color_stop,
+    UniformListScrollHandle, WeakEntity, Window, actions, div, img, linear_color_stop,
     linear_gradient, prelude::FluentBuilder as _, px, relative, uniform_list,
 };
 use std::collections::HashSet;
@@ -50,7 +51,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 actions!(
-    notepad,
+    aksharam,
     [
         NewTab,
         OpenFile,
@@ -165,7 +166,7 @@ impl Render for DraggedVaultEntry {
     }
 }
 
-pub struct NotePadApp {
+pub struct AksharamApp {
     focus_handle: FocusHandle,
     tabs: Vec<TabDocument>,
     active_tab: usize,
@@ -206,8 +207,13 @@ pub struct NotePadApp {
     _search_subs: Vec<Subscription>,
 }
 
-impl NotePadApp {
-    pub fn new(cli_paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+impl AksharamApp {
+    pub fn new(
+        cli_paths: Vec<PathBuf>,
+        open_about: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let config = AppConfig::load();
         let cached_mono_font = cx.theme().mono_font_family.clone();
         apply_config_theme(&config, Some(cached_mono_font.clone()), window, cx);
@@ -349,6 +355,15 @@ impl NotePadApp {
             });
             true
         });
+
+        if open_about {
+            let view_weak = cx.entity().downgrade();
+            window.defer(cx, move |window, cx| {
+                let _ = view_weak.update(cx, |this, cx| {
+                    this.open_settings_dialog_section(SettingsSection::About, window, cx);
+                });
+            });
+        }
 
         app
     }
@@ -2209,9 +2224,19 @@ impl NotePadApp {
     }
 
     fn open_settings_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings_dialog_section(SettingsSection::Appearance, window, cx);
+    }
+
+    fn open_settings_dialog_section(
+        &mut self,
+        initial_section: SettingsSection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let app_entity = cx.entity().clone();
         let cfg = self.config.clone();
-        let settings_view = cx.new(|cx| SettingsView::new(app_entity, cfg, window, cx));
+        let settings_view =
+            cx.new(|cx| SettingsView::new(app_entity, cfg, initial_section, window, cx));
         window.open_dialog(cx, move |dialog, _, cx| {
             dialog
                 .p_0()
@@ -2992,7 +3017,7 @@ enum SettingsSection {
 }
 
 struct SettingsView {
-    app: Entity<NotePadApp>,
+    app: Entity<AksharamApp>,
     section: SettingsSection,
     section_anim_epoch: u64,
     accent_input: Entity<InputState>,
@@ -3015,8 +3040,9 @@ struct SettingsView {
 
 impl SettingsView {
     fn new(
-        app: Entity<NotePadApp>,
+        app: Entity<AksharamApp>,
         cfg: AppConfig,
+        initial_section: SettingsSection,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -3089,7 +3115,7 @@ impl SettingsView {
         }
         Self {
             app,
-            section: SettingsSection::Appearance,
+            section: initial_section,
             section_anim_epoch: 0,
             accent_input,
             ct_name,
@@ -3278,8 +3304,8 @@ impl Render for SettingsView {
                 "Click Record on any shortcut and press a new key combination.",
             ),
             SettingsSection::About => (
-                "About NotePad",
-                "Fast, distraction-free Linux notepad powered by GPUI.",
+                "About Aksharam",
+                brand::APP_DESCRIPTION,
             ),
         };
 
@@ -4187,45 +4213,111 @@ impl Render for SettingsView {
             }
 
             SettingsSection::About => v_flex()
-                .gap_4()
-                .py_3()
+                .gap_2p5()
+                .py_1()
                 .child(
                     h_flex()
-                        .gap_3()
+                        .gap_3p5()
                         .items_center()
-                        .p_4()
+                        .justify_between()
+                        .p_3p5()
                         .rounded_lg()
                         .bg(theme.secondary.opacity(0.6))
                         .border_1()
                         .border_color(theme.border)
                         .child(
-                            div()
-                                .size(px(44.))
-                                .rounded_lg()
-                                .bg(theme.primary)
-                                .flex()
+                            h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_3()
                                 .items_center()
-                                .justify_center()
                                 .child(
-                                    Icon::new(IconName::FileText)
-                                        .size(px(22.))
-                                        .text_color(theme.primary_foreground),
+                                    img("icons/aksharam.png")
+                                        .size(px(52.))
+                                        .flex_shrink_0(),
+                                )
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap_1()
+                                        .child(
+                                            h_flex()
+                                                .gap_2()
+                                                .items_center()
+                                                .child(
+                                                    Label::new(brand::APP_NAME)
+                                                        .text_lg()
+                                                        .font_semibold(),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .px_2()
+                                                        .py_0p5()
+                                                        .rounded_full()
+                                                        .bg(theme.primary.opacity(0.14))
+                                                        .border_1()
+                                                        .border_color(theme.primary.opacity(0.35))
+                                                        .child(
+                                                            Label::new(brand::version_tag())
+                                                                .text_xs()
+                                                                .font_medium()
+                                                                .text_color(theme.primary),
+                                                        ),
+                                                ),
+                                        )
+                                        .child(
+                                            Label::new(format!(
+                                                "Category: {} · Type: {}",
+                                                brand::APP_CATEGORY,
+                                                brand::APP_TYPE
+                                            ))
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground),
+                                        ),
                                 ),
                         )
                         .child(
-                            v_flex()
-                                .gap_0p5()
-                                .child(Label::new("NotePad").text_base().font_semibold())
+                            h_flex()
+                                .gap_2()
+                                .flex_shrink_0()
+                                .items_center()
                                 .child(
-                                    Label::new("Version 0.1.0 · Built with Rust & GPUI")
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground),
+                                    Button::new("about-report-bug")
+                                        .small()
+                                        .outline()
+                                        .cursor_pointer()
+                                        .icon(Icon::new(LucideIcon::Bug))
+                                        .label("Report a Bug")
+                                        .on_click(|_, _, cx| cx.open_url(brand::ISSUES_URL)),
+                                )
+                                .child(
+                                    Button::new("about-github-repo")
+                                        .small()
+                                        .ghost()
+                                        .cursor_pointer()
+                                        .icon(Icon::new(LucideIcon::Github))
+                                        .label(format!("{}/{}", brand::AUTHOR_HANDLE, brand::APP_SLUG))
+                                        .on_click(|_, _, cx| cx.open_url(brand::REPO_URL)),
                                 ),
                         ),
                 )
                 .child(about_row(
+                    "Identity & Classification",
+                    &format!(
+                        "{} (\"{}\") · {} · v{} · {} / {}",
+                        brand::APP_NAME,
+                        brand::APP_SYMBOL,
+                        brand::APP_ID,
+                        brand::APP_VERSION,
+                        brand::APP_CATEGORY,
+                        brand::APP_TYPE
+                    ),
+                    &theme,
+                ))
+                .child(about_row(
                     "Design Highlights",
-                    "Multi-tab editor, Vault explorer, custom themes & accents, debounced SSD-safe auto-save, and session restore.",
+                    "Multi-tab editor, Vault explorer, custom themes & accents, live Markdown preview, debounced SSD-safe auto-save, and session restore.",
                     &theme,
                 ))
                 .child(about_row(
@@ -4234,6 +4326,23 @@ impl Render for SettingsView {
                     &theme,
                 ))
                 .child(about_row("Active Vault", &vault_dir_label, &theme))
+                .child(
+                    h_flex()
+                        .pt_2()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            Label::new(brand::built_with_label(theme.mode.is_dark()))
+                                .text_sm()
+                                .font_medium()
+                                .text_color(theme.foreground),
+                        )
+                        .child(
+                            Label::new(format!("MIT License · {}", brand::REPO_URL))
+                                .text_xs()
+                                .text_color(theme.muted_foreground),
+                        ),
+                )
                 .into_any_element(),
         };
 
@@ -4504,7 +4613,7 @@ fn delay_btn(
     label: &'static str,
     ms: u64,
     current_ms: u64,
-    view: Entity<NotePadApp>,
+    view: Entity<AksharamApp>,
 ) -> impl IntoElement {
     let active = current_ms == ms;
     Button::new(id)
@@ -4525,13 +4634,13 @@ fn delay_btn(
         })
 }
 
-impl Focusable for NotePadApp {
+impl Focusable for AksharamApp {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
     }
 }
 
-impl Render for NotePadApp {
+impl Render for AksharamApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let radii = window_corner_radii(window, cx);
         let sidebar_open = self.config.sidebar_open;
@@ -4604,7 +4713,7 @@ impl Render for NotePadApp {
         let stats = active_tab.map(|t| t.stats).unwrap_or_default();
         let active_title = active_tab
             .map(|t| t.display_title())
-            .unwrap_or_else(|| "NotePad".to_string());
+            .unwrap_or_else(|| brand::APP_NAME.to_string());
         let active_dirty = active_tab.is_some_and(|t| t.dirty);
         let is_editing_header = active_tab
             .is_some_and(|t| self.editing_header_tab.as_deref() == Some(t.id.as_str()));

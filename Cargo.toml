@@ -1,8 +1,10 @@
 [package]
-name = "notepad"
+name = "aksharam"
 version = "0.1.0"
 edition = "2024"
-description = "A fast, modern daily-use Notepad for Linux built with GPUI"
+description = "A fast, modern daily-use Text Editor built with Rust and GPUI"
+repository = "https://github.com/S488U/aksharam"
+license = "MIT"
 
 [dependencies]
 anyhow = "1"
