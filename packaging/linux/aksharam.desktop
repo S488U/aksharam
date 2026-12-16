@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Aksharam
+GenericName=Text Editor
+Comment=A fast, modern daily-use Text Editor built with Rust and GPUI
+Exec=aksharam %F
+Icon=aksharam
+Terminal=false
+Categories=Utility;TextEditor;
+MimeType=text/plain;text/markdown;
+Keywords=text;editor;notepad;notes;markdown;aksharam;
+StartupNotify=true
+StartupWMClass=aksharam

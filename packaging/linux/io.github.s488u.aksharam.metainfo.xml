@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.s488u.aksharam</id>
+  <name>Aksharam</name>
+  <summary>Fast, modern daily-use Text Editor built with Rust and GPUI</summary>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="io.github.s488u">
+    <name>S488U</name>
+  </developer>
+  <description>
+    <p>
+      Aksharam is a fast, distraction-free Text Editor built with Rust and GPUI.
+      It features multi-tab editing, a Vault explorer with live filesystem watch,
+      theme presets with custom accent support, debounced auto-save, session restore,
+      and lightweight live Markdown formatting for .md files.
+    </p>
+  </description>
+  <launchable type="desktop-id">aksharam.desktop</launchable>
+  <url type="homepage">https://github.com/S488U/aksharam</url>
+  <url type="bugtracker">https://github.com/S488U/aksharam/issues</url>
+  <categories>
+    <category>Utility</category>
+    <category>TextEditor</category>
+  </categories>
+  <provides>
+    <binary>aksharam</binary>
+  </provides>
+  <releases>
+    <release version="0.1.0" date="2026-12-16" />
+  </releases>
+</component>

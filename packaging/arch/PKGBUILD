@@ -1,0 +1,52 @@
+# Maintainer: S488U <https://github.com/S488U/aksharam>
+pkgname=aksharam
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="A fast, modern daily-use Text Editor built with Rust and GPUI"
+arch=('x86_64' 'aarch64')
+url="https://github.com/S488U/aksharam"
+license=('MIT')
+depends=(
+  'fontconfig'
+  'freetype2'
+  'libxcb'
+  'libxkbcommon'
+  'libxkbcommon-x11'
+  'vulkan-icd-loader'
+)
+makedepends=('cargo' 'clang' 'cmake' 'pkgconf')
+source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
+sha256sums=('SKIP')
+
+prepare() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release
+}
+
+check() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo test --frozen --release
+}
+
+package() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+  install -Dm755 "target/release/aksharam" "${pkgdir}/usr/bin/aksharam"
+  install -Dm644 "packaging/linux/aksharam.desktop" "${pkgdir}/usr/share/applications/aksharam.desktop"
+  install -Dm644 "packaging/linux/io.github.s488u.aksharam.metainfo.xml" "${pkgdir}/usr/share/metainfo/io.github.s488u.aksharam.metainfo.xml"
+
+  for size in 16 32 48 64 128 256 512; do
+    install -Dm644 \
+      "assets/icons/hicolor/${size}x${size}/apps/aksharam.png" \
+      "${pkgdir}/usr/share/icons/hicolor/${size}x${size}/apps/aksharam.png"
+  done
+}
