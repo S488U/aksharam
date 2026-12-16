@@ -79,11 +79,11 @@ OUT_PKG="${ROOT_DIR}/dist/aksharam-${VERSION}-${PKGREL}-${ARCH}.pkg.tar.zst"
 (
   cd "$STAGE_DIR"
   if command -v bsdtar >/dev/null 2>&1; then
-    LANG=C bsdtar --no-xattrs -czf .MTREE \
+    LANG=C bsdtar --no-xattrs --uid 0 --gid 0 --uname root --gname root -czf .MTREE \
       --format=mtree \
       --options='!all,use-set,type,uid,gid,mode,time,size,md5,sha256,link' \
       .PKGINFO .BUILDINFO usr
-    LANG=C bsdtar --no-xattrs -cf - .PKGINFO .BUILDINFO .MTREE usr | zstd -T0 -q -o "$OUT_PKG"
+    LANG=C bsdtar --no-xattrs --uid 0 --gid 0 --uname root --gname root -cf - .PKGINFO .BUILDINFO .MTREE usr | zstd -T0 -q -o "$OUT_PKG"
   else
     tar --numeric-owner --owner=0 --group=0 -cf - .PKGINFO .BUILDINFO usr | zstd -T0 -q -o "$OUT_PKG"
   fi

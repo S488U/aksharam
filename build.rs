@@ -1,4 +1,5 @@
 use std::env;
+use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -11,10 +12,19 @@ fn main() {
     }
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR missing"));
-    let rc_path = PathBuf::from("packaging/windows/aksharam.rc");
-    if !rc_path.exists() {
-        return;
-    }
+    let ico_abs = fs::canonicalize("assets/icons/aksharam.ico")
+        .expect("assets/icons/aksharam.ico missing");
+    // Strip Windows extended-length UNC prefix (`\\?\`) and use forward slashes for rc/windres.
+    let ico_clean = ico_abs
+        .to_string_lossy()
+        .strip_prefix(r"\\?\")
+        .map(str::to_string)
+        .unwrap_or_else(|| ico_abs.to_string_lossy().into_owned())
+        .replace('\\', "/");
+
+    let rc_path = out_dir.join("aksharam.rc");
+    fs::write(&rc_path, format!("1 ICON \"{ico_clean}\"\n"))
+        .expect("failed to write generated aksharam.rc");
 
     let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
     if target_env == "msvc" {
