@@ -3718,14 +3718,13 @@ impl Render for NotePadApp {
                                     .when(!sidebar_open, |this| {
                                         this.rounded_bl(radii.bottom_left)
                                     })
-                                    .px_8()
-                                    .pt_5()
-                                    .pb_10()
+                                    .overflow_hidden()
                                     .when_some(
                                         active_tab.map(|t| t.editor.clone()),
                                         |this, editor| {
                                             this.child(
                                                 Editor::new(&editor)
+                                                    .large()
                                                     .size_full()
                                                     .appearance(false)
                                                     .bordered(false)
