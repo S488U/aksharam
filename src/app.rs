@@ -1289,7 +1289,7 @@ impl NotePadApp {
         cx.notify();
     }
 
-    fn open_settings_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_settings_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let app_entity = cx.entity().clone();
         let cfg = self.config.clone();
         let settings_view = cx.new(|cx| SettingsView::new(app_entity, cfg, window, cx));
@@ -1297,8 +1297,8 @@ impl NotePadApp {
             dialog
                 .p_0()
                 .close_button(false)
-                .w(px(760.))
-                .max_w(px(760.))
+                .w(px(880.))
+                .max_w(px(880.))
                 .centered()
                 .child(settings_view.clone())
         });
@@ -1648,7 +1648,7 @@ impl NotePadApp {
                                 .cursor_pointer()
                                 .hover(|s| s.bg(theme.sidebar_accent))
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_settings_sheet(window, cx);
+                                    this.open_settings_dialog(window, cx);
                                 }))
                                 .child(
                                     Icon::new(IconName::Settings)
@@ -1708,6 +1708,7 @@ enum SettingsSection {
     VaultFiles,
     SavingStatus,
     Shortcuts,
+    About,
 }
 
 struct SettingsView {
@@ -1949,6 +1950,10 @@ impl Render for SettingsView {
             SettingsSection::Shortcuts => (
                 "Keyboard Shortcuts",
                 "Click Edit on any shortcut and press a new key combination.",
+            ),
+            SettingsSection::About => (
+                "About NotePad",
+                "Fast, distraction-free Linux notepad powered by GPUI.",
             ),
         };
 
@@ -2793,17 +2798,67 @@ impl Render for SettingsView {
                     }))
                     .into_any_element()
             }
+
+            SettingsSection::About => v_flex()
+                .gap_4()
+                .py_3()
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .items_center()
+                        .p_4()
+                        .rounded_lg()
+                        .bg(theme.secondary.opacity(0.6))
+                        .border_1()
+                        .border_color(theme.border)
+                        .child(
+                            div()
+                                .size(px(44.))
+                                .rounded_lg()
+                                .bg(theme.primary)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    Icon::new(IconName::FileText)
+                                        .size(px(22.))
+                                        .text_color(theme.primary_foreground),
+                                ),
+                        )
+                        .child(
+                            v_flex()
+                                .gap_0p5()
+                                .child(Label::new("NotePad").text_base().font_semibold())
+                                .child(
+                                    Label::new("Version 0.1.0 · Built with Rust & GPUI")
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground),
+                                ),
+                        ),
+                )
+                .child(about_row(
+                    "Design Highlights",
+                    "Multi-tab editor, Vault explorer, custom themes & accents, debounced SSD-safe auto-save, and session restore.",
+                    &theme,
+                ))
+                .child(about_row(
+                    "Config File",
+                    &AppConfig::config_file_path().display().to_string(),
+                    &theme,
+                ))
+                .child(about_row("Active Vault", &vault_dir_label, &theme))
+                .into_any_element(),
         };
 
         h_flex()
             .w_full()
-            .h(px(500.))
+            .h(px(600.))
             .rounded(theme.radius_lg)
             .overflow_hidden()
             // Left Navigation Column
             .child(
                 v_flex()
-                    .w(px(208.))
+                    .w(px(216.))
                     .h_full()
                     .flex_shrink_0()
                     .bg(theme.sidebar)
@@ -2857,7 +2912,7 @@ impl Render for SettingsView {
                                     .child(self.nav_item(
                                         "nav-saving",
                                         SettingsSection::SavingStatus,
-                                        LucideIcon::SlidersHorizontal,
+                                        LucideIcon::Save,
                                         "Saving & Status",
                                         cx,
                                     ))
@@ -2872,15 +2927,16 @@ impl Render for SettingsView {
                     )
                     .child(
                         div()
-                            .px_2()
                             .pt_3()
                             .border_t_1()
                             .border_color(theme.sidebar_border)
-                            .child(
-                                Label::new("NotePad v0.1.0")
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground),
-                            ),
+                            .child(self.nav_item(
+                                "nav-about",
+                                SettingsSection::About,
+                                LucideIcon::Info,
+                                "About",
+                                cx,
+                            )),
                     ),
             )
             // Right Content Column
@@ -2924,24 +2980,8 @@ impl Render for SettingsView {
                             .min_h_0()
                             .overflow_y_scrollbar()
                             .px_6()
-                            .py_2()
-                            .child(body_content),
-                    )
-                    .child(
-                        h_flex()
-                            .px_6()
                             .py_3()
-                            .border_t_1()
-                            .border_color(theme.border)
-                            .justify_end()
-                            .child(
-                                Button::new("settings-close")
-                                    .secondary()
-                                    .label("Close")
-                                    .on_click(|_, window, cx| {
-                                        window.close_dialog(cx);
-                                    }),
-                            ),
+                            .child(body_content),
                     ),
             )
     }
@@ -2953,6 +2993,20 @@ fn color_field(label: &str, state: &Entity<InputState>) -> impl IntoElement {
         .gap_1()
         .child(Label::new(label.to_string()).text_xs())
         .child(Input::new(state).small())
+}
+
+fn about_row(label: &str, value: &str, theme: &Theme) -> impl IntoElement {
+    v_flex()
+        .py_2p5()
+        .gap_1()
+        .border_b_1()
+        .border_color(theme.border)
+        .child(Label::new(label.to_string()).text_sm().font_medium())
+        .child(
+            Label::new(value.to_string())
+                .text_xs()
+                .text_color(theme.muted_foreground),
+        )
 }
 
 fn setting_row(
@@ -3117,7 +3171,7 @@ impl Render for NotePadApp {
                 window.toggle_fullscreen();
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
-                this.open_settings_sheet(window, cx);
+                this.open_settings_dialog(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| {
                 this.adjust_font_size(1.0, cx);
@@ -3173,20 +3227,6 @@ impl Render for NotePadApp {
                                             .tooltip("Toggle Vault Sidebar (Ctrl+B)")
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.toggle_sidebar(cx);
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("tb-new")
-                                            .ghost()
-                                            .icon(
-                                                Icon::from(LucideIcon::FilePlus).size(px(18.)),
-                                            )
-                                            .tooltip("New Tab (Ctrl+N)")
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.create_new_tab(
-                                                    None, None, None, "", false, window, cx,
-                                                );
-                                                this.persist_session_snapshot(cx);
                                             })),
                                     )
                                     .child(
