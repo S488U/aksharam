@@ -1,5 +1,6 @@
 mod app;
 mod config;
+mod edge_scrollbar;
 mod editor_tab;
 mod fs_util;
 mod markdown;
@@ -8,6 +9,7 @@ mod shortcuts;
 mod stats;
 mod themes;
 mod vault;
+mod window_controls;
 
 use app::{NotePadApp, register_keybindings};
 use gpui_kit::assets::AllAssets;

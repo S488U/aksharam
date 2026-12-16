@@ -1,4 +1,5 @@
 use crate::config::{AppConfig, AppThemeMode};
+use crate::edge_scrollbar::EdgeScrollbar;
 use crate::editor_tab::TabDocument;
 use crate::fs_util::atomic_write;
 use crate::markdown::{MarkdownStyleResolver, markdown_highlighter_factory, url_at_position};
@@ -12,10 +13,14 @@ use crate::vault::{
     VaultEntry, VaultWatcher, move_entry, next_unique_note_name, rename_entry, scan_vault_tree,
     search_vault_entries, unique_target_path, validate_entry_name,
 };
+use crate::window_controls::EdgeWindowControls;
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::animation::{ease_in_out_cubic, ease_out_cubic};
 use gpui_kit::base::input::{DiagnosticColors, Editor as BaseEditor, InputEditorStyle};
-use gpui_kit::base::{ReduceMotionPreference, Selectable as _, set_reduce_motion_preference};
+use gpui_kit::base::{
+    ReduceMotionPreference, ScrollbarAxis, ScrollbarHandle as _, Selectable as _,
+    set_reduce_motion_preference,
+};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogEntrance, DialogFooter};
 use gpui_kit::component::input::{
@@ -24,7 +29,7 @@ use gpui_kit::component::input::{
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::native_menu::NativeMenu;
-use gpui_kit::component::scroll::{ScrollableElement as _, Scrollbar};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{
@@ -37,7 +42,7 @@ use gpui_kit::{
     KeyDownEvent, MouseButton, MouseUpEvent, ParentElement as _, PathPromptOptions, Pixels, Render,
     ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
     UniformListScrollHandle, WeakEntity, Window, actions, div, linear_color_stop,
-    linear_gradient, prelude::FluentBuilder as _, px, relative, rgb, uniform_list,
+    linear_gradient, prelude::FluentBuilder as _, px, relative, uniform_list,
 };
 use std::collections::HashSet;
 use std::fs;
@@ -464,6 +469,15 @@ impl NotePadApp {
                 .indent_guides(show_indent_guides)
                 .placeholder("Start writing...");
             state.set_highlighter_factory(markdown_highlighter_factory(), cx);
+            state.set_scrollbar_renderer(Some(std::rc::Rc::new(|ctx, _, _| {
+                EdgeScrollbar::vertical("editor-edge-scrollbar", ctx.clone())
+                    .both_axes(ctx.axis() == ScrollbarAxis::Both)
+                    .viewport_bounds(ctx.viewport_bounds())
+                    .content_size(ctx.content_size())
+                    .bottom_inset(px(28.))
+                    .right_edge_slop(px(10.))
+                    .into_any_element()
+            })));
             if !content.is_empty() {
                 state.set_value(content, window, cx);
             }
@@ -2856,7 +2870,13 @@ impl NotePadApp {
                                     .track_scroll(&self.vault_scroll_handle)
                                     .size_full(),
                                 )
-                                .child(Scrollbar::vertical(&self.vault_scroll_handle)),
+                                .child(
+                                    EdgeScrollbar::vertical(
+                                        "vault-edge-scrollbar",
+                                        self.vault_scroll_handle.clone(),
+                                    )
+                                    .bottom_inset(px(56.)),
+                                ),
                         )
                     })
             })
@@ -4698,7 +4718,6 @@ impl Render for NotePadApp {
                         h_flex()
                             .w_full()
                             .h_full()
-                            .pr_2()
                             .items_center()
                             .child(
                                 h_flex()
@@ -4934,126 +4953,26 @@ impl Render for NotePadApp {
                                             let is_max = window.is_maximized();
                                             let view_close = view.clone();
                                             this.child(
-                                                h_flex()
-                                                    .ml_1()
-                                                    .gap_1()
-                                                    .items_center()
-                                                    .when(wc.minimize, |row| {
-                                                        row.child(
-                                                            div()
-                                                                .id("wc-minimize")
-                                                                .w(px(30.))
-                                                                .h(px(28.))
-                                                                .flex()
-                                                                .items_center()
-                                                                .justify_center()
-                                                                .rounded(px(7.))
-                                                                .cursor_pointer()
-                                                                .text_color(theme.foreground)
-                                                                .hover(|s| {
-                                                                    s.bg(theme.secondary_hover)
-                                                                })
-                                                                .active(|s| {
-                                                                    s.bg(theme.secondary_active)
-                                                                })
-                                                                .on_mouse_down(
-                                                                    MouseButton::Left,
-                                                                    |_, window, cx| {
-                                                                        window.prevent_default();
-                                                                        cx.stop_propagation();
-                                                                    },
-                                                                )
-                                                                .on_click(|_, window, cx| {
-                                                                    cx.stop_propagation();
-                                                                    window.minimize_window();
-                                                                })
-                                                                .child(
-                                                                    Icon::new(
-                                                                        IconName::WindowMinimize,
-                                                                    )
-                                                                    .size(px(14.)),
-                                                                ),
-                                                        )
-                                                    })
-                                                    .when(wc.maximize, |row| {
-                                                        row.child(
-                                                            div()
-                                                                .id("wc-maximize")
-                                                                .w(px(30.))
-                                                                .h(px(28.))
-                                                                .flex()
-                                                                .items_center()
-                                                                .justify_center()
-                                                                .rounded(px(7.))
-                                                                .cursor_pointer()
-                                                                .text_color(theme.foreground)
-                                                                .hover(|s| {
-                                                                    s.bg(theme.secondary_hover)
-                                                                })
-                                                                .active(|s| {
-                                                                    s.bg(theme.secondary_active)
-                                                                })
-                                                                .on_mouse_down(
-                                                                    MouseButton::Left,
-                                                                    |_, window, cx| {
-                                                                        window.prevent_default();
-                                                                        cx.stop_propagation();
-                                                                    },
-                                                                )
-                                                                .on_click(|_, window, cx| {
-                                                                    cx.stop_propagation();
-                                                                    window.zoom_window();
-                                                                })
-                                                                .child(
-                                                                    Icon::new(if is_max {
-                                                                        IconName::WindowRestore
-                                                                    } else {
-                                                                        IconName::WindowMaximize
-                                                                    })
-                                                                    .size(px(14.)),
-                                                                ),
-                                                        )
-                                                    })
-                                                    .child(
-                                                        div()
-                                                            .id("wc-close")
-                                                            .w(px(30.))
-                                                            .h(px(28.))
-                                                            .flex()
-                                                            .items_center()
-                                                            .justify_center()
-                                                            .rounded(px(7.))
-                                                            .cursor_pointer()
-                                                            .text_color(theme.foreground)
-                                                            .hover(|s| {
-                                                                s.bg(rgb(0xd93829))
-                                                                    .text_color(rgb(0xffffff))
-                                                            })
-                                                            .active(|s| {
-                                                                s.bg(rgb(0xb91c1c))
-                                                                    .text_color(rgb(0xffffff))
-                                                            })
-                                                            .on_mouse_down(
-                                                                MouseButton::Left,
-                                                                |_, window, cx| {
-                                                                    window.prevent_default();
-                                                                    cx.stop_propagation();
-                                                                },
-                                                            )
-                                                            .on_click(move |_, window, cx| {
-                                                                cx.stop_propagation();
-                                                                view_close.update(cx, |this, cx| {
-                                                                    this.flush_on_exit(cx);
-                                                                });
-                                                                window.remove_window();
-                                                            })
-                                                            .child(
-                                                                Icon::new(IconName::WindowClose)
-                                                                    .size(px(14.)),
-                                                            ),
-                                                    ),
+                                                EdgeWindowControls::new(
+                                                    wc.minimize,
+                                                    wc.maximize,
+                                                    is_max,
+                                                    move |window, cx| {
+                                                        view_close.update(cx, |this, cx| {
+                                                            this.flush_on_exit(cx);
+                                                        });
+                                                        window.remove_window();
+                                                    },
+                                                ),
                                             )
                                         },
+                                    )
+                                    .when(
+                                        !matches!(
+                                            window.window_decorations(),
+                                            Decorations::Client { .. }
+                                        ),
+                                        |this| this.pr_2(),
                                     ),
                             ),
                     ),
