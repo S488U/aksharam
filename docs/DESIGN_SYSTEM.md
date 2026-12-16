@@ -1,6 +1,6 @@
-# NotePad Design System
+# Aksharam Design System
 
-NotePad is built on **GPUI** (`gpui-kit` / `gpui-component`) with an editorial, calm, web-like desktop aesthetic designed for fast day-to-day writing on Linux.
+Aksharam (`അ`) is built on **GPUI** (`gpui-kit` / `gpui-component`) with an editorial, calm, web-like desktop aesthetic designed for fast day-to-day writing (`Category: Editor`, `Type: Text Editor`).
 
 ## 1. Design Principles
 
@@ -13,7 +13,7 @@ NotePad is built on **GPUI** (`gpui-kit` / `gpui-component`) with an editorial, 
 
 ## 2. Theme Presets, Custom Accent & Theme Builder
 
-Implemented in [src/themes.rs](file:///home/sabbu/Projects/NotePad/src/themes.rs) and applied via `Theme::change(...)` + `Theme::update(cx, ...)` so `Theme::colors`, `Theme::tokens`, scrollbars, and Base overlays stay synchronized.
+Implemented in [src/themes.rs](../src/themes.rs) and applied via `Theme::change(...)` + `Theme::update(cx, ...)` so `Theme::colors`, `Theme::tokens`, scrollbars, and Base overlays stay synchronized.
 
 ### Built-in Presets
 - **Light**: `Editorial Light` (`#FFFFFF` / `#F3F4F6`, `#2563EB` accent), `Warm Paper` (`#FBF7EE`), `Catppuccin Latte` (`#EFF1F5`)
@@ -67,5 +67,5 @@ Implemented in [src/themes.rs](file:///home/sabbu/Projects/NotePad/src/themes.rs
 
 ## 5. Accessibility, Shortcuts & Motion
 
-- **Editable Shortcuts** ([src/shortcuts.rs](file:///home/sabbu/Projects/NotePad/src/shortcuts.rs)): Every NotePad action can be re-bound live in **Settings → Shortcuts** via keystroke recording (`Escape` cancels) and persisted in `config.json` without clearing `gpui-component` internal bindings.
+- **Editable Shortcuts** ([src/shortcuts.rs](../src/shortcuts.rs)): Every Aksharam action (`aksharam::*`) can be re-bound live in **Settings → Shortcuts** via keystroke recording (`Escape` cancels) and persisted in `config.json` without clearing `gpui-component` internal bindings.
 - **Reduced Motion**: **Settings → Appearance → Animations** toggles `set_reduce_motion_preference` (`Allow` vs `Reduce`), disabling springs, fade transitions, and sidebar reveal animations across the app.

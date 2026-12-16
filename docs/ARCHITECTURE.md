@@ -1,17 +1,20 @@
-# NotePad Architecture
+# Aksharam Architecture
 
 ## Module Overview
 
-- [src/main.rs](file:///home/sabbu/Projects/NotePad/src/main.rs): Application entry point, `AllAssets` registration, `WindowDecorations::Client` setup, and CLI file argument forwarding.
-- [src/app.rs](file:///home/sabbu/Projects/NotePad/src/app.rs): Root `NotePadApp` state & UI, `SettingsView` modal, custom floating Find & Replace bar, inline header rename, animated Vault sidebar, dialog spam guards (`file_dialog_open`), and debounced config/session persistence.
-- [src/themes.rs](file:///home/sabbu/Projects/NotePad/src/themes.rs): Built-in Light & Dark theme presets, custom accent color overrides, `CustomTheme` definitions, hex color parsing, crisp corner radii (`6 px`/`8 px`), fast scrollbar fade motion (`650 ms` idle + `220 ms` exit), and synchronized `Theme::update` application.
-- [src/shortcuts.rs](file:///home/sabbu/Projects/NotePad/src/shortcuts.rs): `ShortcutAction` registry, user override map (`ShortcutConfig`), keystroke validation (`KeyBinding::load`), and safe runtime re-registration preserving framework bindings.
-- [src/config.rs](file:///home/sabbu/Projects/NotePad/src/config.rs): Persistent JSON configuration (`$XDG_CONFIG_HOME/notepad/config.json`) managing theme preset/custom themes, accent override, Vault path, default/last save directories, auto-save timing, editor options (wrap, line numbers, indent guides, editor margins), animations, status path visibility, and shortcuts.
-- [src/vault.rs](file:///home/sabbu/Projects/NotePad/src/vault.rs): Vault folder tree scanner (`scan_vault_tree`), filename validation (`validate_entry_name`), conflict-free deferred note naming (`next_unique_note_name`, `unique_target_path`), drag-and-drop move (`move_entry`), and safe rename helpers.
-- [src/session.rs](file:///home/sabbu/Projects/NotePad/src/session.rs): Low-wear session manifest and per-tab draft storage (`$XDG_DATA_HOME/notepad/session.json` + `drafts/<id>.txt`).
-- [src/editor_tab.rs](file:///home/sabbu/Projects/NotePad/src/editor_tab.rs): Per-tab document state (`TabDocument`) wrapping GPUI `EditorState`, `pending_save_dir` deferred target folder, dirty revision tracking, custom scratch titles, and live stats.
-- [src/stats.rs](file:///home/sabbu/Projects/NotePad/src/stats.rs): Zero-allocation `Rope` word, character, line, and cursor coordinate computation.
-- [src/fs_util.rs](file:///home/sabbu/Projects/NotePad/src/fs_util.rs): Atomic temp-file + `fs::rename` writes and FNV-1a content hashing to avoid redundant SSD writes.
+- [src/brand.rs](../src/brand.rs): Centralized application identity (`Aksharam`, `aksharam`, `അ`, `io.github.s488u.aksharam`), classification (`Editor` / `Text Editor`), repository & issue links, theme-adaptive footer helper, and `env!("CARGO_PKG_VERSION")` single-source versioning.
+- [src/main.rs](../src/main.rs): Application entry point, `ThemeAwareAssets` (`icons/aksharam.png` + dark-mode thin stroke resolver), CLI flag handling (`--version`, `--about`, `--help`, file args), and `WindowDecorations::Client` setup.
+- [src/app.rs](../src/app.rs): Root `AksharamApp` state & UI, `SettingsView` modal (including reworked About screen with bug reporting), custom floating Find & Replace bar, inline header rename, animated Vault sidebar, dialog spam guards (`file_dialog_open`), and debounced config/session persistence.
+- [src/themes.rs](../src/themes.rs): Built-in Light & Dark theme presets, custom accent color overrides, `CustomTheme` definitions, hex color parsing, crisp corner radii (`6 px`/`8 px`), fast scrollbar fade motion, and synchronized `Theme::update` application.
+- [src/shortcuts.rs](../src/shortcuts.rs): `ShortcutAction` registry, user override map (`ShortcutConfig`), keystroke validation (`KeyBinding::load`), and safe runtime re-registration preserving framework bindings (`!starts_with("aksharam::")`).
+- [src/config.rs](../src/config.rs): Persistent JSON configuration (`$XDG_CONFIG_HOME/Aksharam/config.json` with legacy `NotePad` read fallback) managing theme preset/custom themes, accent override, Vault path, default/last save directories, auto-save timing, editor options, animations, status path visibility, and shortcuts.
+- [src/vault.rs](../src/vault.rs): Vault folder tree scanner (`scan_vault_tree`), live filesystem watcher (`VaultWatcher`), vault search (`search_vault_entries`), filename validation (`validate_entry_name`), conflict-free deferred note naming, drag-and-drop move (`move_entry`), and safe rename helpers.
+- [src/session.rs](../src/session.rs): Low-wear session manifest and per-tab draft storage (`$XDG_DATA_HOME/Aksharam/session.json` + `drafts/<id>.txt` with automatic legacy migration).
+- [src/editor_tab.rs](../src/editor_tab.rs): Per-tab document state (`TabDocument`) wrapping GPUI `EditorState`, `pending_save_dir` deferred target folder, dirty revision tracking, custom scratch titles, and live stats.
+- [src/markdown.rs](../src/markdown.rs): Lightweight live syntax styling and link detection for `.md` files.
+- [src/edge_scrollbar.rs](../src/edge_scrollbar.rs) & [src/window_controls.rs](../src/window_controls.rs): Edge-hugging scrollbar and Fitts-law window control geometry helpers.
+- [src/stats.rs](../src/stats.rs): Zero-allocation `Rope` word, character, line, and cursor coordinate computation.
+- [src/fs_util.rs](../src/fs_util.rs): Atomic temp-file + `fs::rename` writes and FNV-1a content hashing to avoid redundant SSD writes.
 
 ## Smart Save Folder Priority
 
