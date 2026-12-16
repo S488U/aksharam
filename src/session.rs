@@ -10,6 +10,8 @@ use std::path::PathBuf;
 pub struct SessionTab {
     pub id: String,
     pub file_path: Option<PathBuf>,
+    #[serde(default)]
+    pub pending_save_dir: Option<PathBuf>,
     pub untitled_index: Option<usize>,
     #[serde(default)]
     pub custom_title: Option<String>,
@@ -177,6 +179,7 @@ mod tests {
             tabs: vec![SessionTab {
                 id: "tab-1".into(),
                 file_path: None,
+                pending_save_dir: None,
                 untitled_index: Some(1),
                 custom_title: None,
                 dirty: true,

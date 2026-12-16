@@ -136,7 +136,51 @@ pub fn validate_entry_name(raw: &str) -> Result<String> {
     Ok(trimmed.to_string())
 }
 
+/// Picks a unique filename (e.g. `Note.txt`, `Note-2.txt`) inside `dir`
+/// without creating a file on disk, avoiding any names in `reserved_names`.
+pub fn next_unique_note_name(
+    dir: &Path,
+    base_stem: &str,
+    reserved_names: &HashSet<String>,
+) -> String {
+    let mut name = format!("{base_stem}.txt");
+    let mut n = 2usize;
+    while dir.join(&name).exists() || reserved_names.contains(&name) {
+        name = format!("{base_stem}-{n}.txt");
+        n += 1;
+    }
+    name
+}
+
+/// Resolves a collision-free target file path inside `dir` for `desired_name`.
+pub fn unique_target_path(dir: &Path, desired_name: &str) -> PathBuf {
+    let initial = dir.join(desired_name);
+    if !initial.exists() {
+        return initial;
+    }
+    let path = Path::new(desired_name);
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Note");
+    let ext = path.extension().and_then(|e| e.to_str());
+    let mut n = 2usize;
+    loop {
+        let candidate_name = match ext {
+            Some(ext) => format!("{stem}-{n}.{ext}"),
+            None => format!("{stem}-{n}"),
+        };
+        let candidate = dir.join(candidate_name);
+        if !candidate.exists() {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
 /// Creates a unique note file inside `dir` (e.g., `Untitled.txt`, `Untitled-2.txt`, ...).
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn create_unique_note_file(dir: &Path, base_stem: &str) -> Result<PathBuf> {
     fs::create_dir_all(dir)
         .with_context(|| format!("failed to access folder {}", dir.display()))?;
@@ -226,6 +270,23 @@ mod tests {
         let renamed = rename_entry(&p2, "Renamed.md").unwrap();
         assert!(renamed.exists());
         assert!(!p2.exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn deferred_note_names_avoid_disk_and_open_conflicts() {
+        let root = temp_dir("deferred");
+        fs::write(root.join("Note.txt"), "existing").unwrap();
+        let mut reserved = HashSet::new();
+        reserved.insert("Note-2.txt".to_string());
+
+        let picked = next_unique_note_name(&root, "Note", &reserved);
+        assert_eq!(picked, "Note-3.txt");
+        assert!(!root.join(&picked).exists());
+
+        let target = unique_target_path(&root, "Note.txt");
+        assert_eq!(target.file_name().unwrap(), "Note-2.txt");
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -7,6 +7,7 @@ use std::path::PathBuf;
 pub struct TabDocument {
     pub id: String,
     pub file_path: Option<PathBuf>,
+    pub pending_save_dir: Option<PathBuf>,
     pub untitled_index: Option<usize>,
     pub custom_title: Option<String>,
     pub editor: Entity<EditorState>,

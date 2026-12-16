@@ -8,7 +8,8 @@ use crate::themes::{
     resolve_palette,
 };
 use crate::vault::{
-    VaultEntry, create_unique_note_file, rename_entry, scan_vault_tree, validate_entry_name,
+    VaultEntry, next_unique_note_name, rename_entry, scan_vault_tree, unique_target_path,
+    validate_entry_name,
 };
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::{ReduceMotionPreference, set_reduce_motion_preference};
@@ -298,6 +299,7 @@ impl NotePadApp {
         let mut tab = TabDocument {
             id,
             file_path,
+            pending_save_dir: None,
             untitled_index,
             custom_title,
             editor,
@@ -372,6 +374,7 @@ impl NotePadApp {
     fn run_auto_save_and_session_flush(&mut self, cx: &mut Context<Self>) {
         if self.config.auto_save {
             let mut auto_saved_count = 0usize;
+            let mut vault_changed = false;
             for tab in &mut self.tabs {
                 if let Some(path) = tab.file_path.clone()
                     && tab.dirty
@@ -384,7 +387,29 @@ impl NotePadApp {
                         tab.persisted_draft_hash = None;
                         auto_saved_count += 1;
                     }
+                } else if tab.file_path.is_none()
+                    && let Some(dir) = tab.pending_save_dir.clone()
+                {
+                    let content = tab.text_string(cx);
+                    // Only create a file on disk if the note contains data.
+                    if !content.is_empty() && fs::create_dir_all(&dir).is_ok() {
+                        let target = unique_target_path(&dir, &tab.suggested_save_name());
+                        if atomic_write(&target, content.as_bytes()).is_ok() {
+                            tab.file_path = Some(target);
+                            tab.pending_save_dir = None;
+                            tab.custom_title = None;
+                            tab.untitled_index = None;
+                            tab.mark_clean_on_disk();
+                            self.session_store.remove_draft(&tab.id);
+                            tab.persisted_draft_hash = None;
+                            auto_saved_count += 1;
+                            vault_changed = true;
+                        }
+                    }
                 }
+            }
+            if vault_changed {
+                self.refresh_vault_tree();
             }
             if auto_saved_count > 0 {
                 self.status_hint = Some("Auto-saved".into());
@@ -437,6 +462,7 @@ impl NotePadApp {
             session_tabs.push(SessionTab {
                 id: tab.id.clone(),
                 file_path: tab.file_path.clone(),
+                pending_save_dir: tab.pending_save_dir.clone(),
                 untitled_index: tab.untitled_index,
                 custom_title: tab.custom_title.clone(),
                 dirty: tab.dirty,
@@ -502,6 +528,7 @@ impl NotePadApp {
                 cx,
             );
             if let Some(tab) = self.tabs.get_mut(idx) {
+                tab.pending_save_dir = saved.pending_save_dir;
                 tab.untitled_index = saved.untitled_index;
                 tab.persisted_draft_hash = saved.draft_hash;
                 tab.set_cursor_position(saved.cursor_line, saved.cursor_col, window, cx);
@@ -919,6 +946,7 @@ impl NotePadApp {
             return;
         };
         let existing_path = tab.file_path.clone();
+        let pending_dir = tab.pending_save_dir.clone();
         let suggested = tab.suggested_save_name();
         let tab_id = tab.id.clone();
 
@@ -943,6 +971,7 @@ impl NotePadApp {
             .and_then(|p| p.parent())
             .filter(|d| d.is_dir())
             .map(PathBuf::from)
+            .or_else(|| pending_dir.filter(|d| d.is_dir()))
             .unwrap_or_else(|| self.config.preferred_save_dir());
 
         let rx = cx.prompt_for_new_path(&initial_dir, Some(&suggested));
@@ -977,6 +1006,7 @@ impl NotePadApp {
         match atomic_write(&path, content.as_bytes()) {
             Ok(()) => {
                 self.tabs[idx].file_path = Some(path.clone());
+                self.tabs[idx].pending_save_dir = None;
                 self.tabs[idx].untitled_index = None;
                 self.tabs[idx].custom_title = None;
                 self.tabs[idx].mark_clean_on_disk();
@@ -1214,9 +1244,38 @@ impl NotePadApp {
         } else {
             match validate_entry_name(&trimmed) {
                 Ok(clean) => {
-                    self.tabs[idx].custom_title = Some(clean.clone());
-                    self.status_hint = Some(format!("Named {clean}").into());
-                    self.persist_session_snapshot(cx);
+                    if let Some(dir) = self.tabs[idx].pending_save_dir.clone() {
+                        let target = dir.join(&clean);
+                        if target.exists() {
+                            window.push_notification(
+                                format!("\"{clean}\" already exists in this folder"),
+                                cx,
+                            );
+                        } else if let Err(err) = fs::create_dir_all(&dir)
+                            .map_err(anyhow::Error::from)
+                            .and_then(|()| {
+                                atomic_write(&target, self.tabs[idx].text_string(cx).as_bytes())
+                            }) {
+                            window.push_notification(format!("Could not create note: {err}"), cx);
+                        } else {
+                            self.tabs[idx].file_path = Some(target);
+                            self.tabs[idx].pending_save_dir = None;
+                            self.tabs[idx].custom_title = None;
+                            self.tabs[idx].untitled_index = None;
+                            self.tabs[idx].mark_clean_on_disk();
+                            self.tabs[idx].persisted_draft_hash = None;
+                            let id = self.tabs[idx].id.clone();
+                            self.session_store.remove_draft(&id);
+                            self.expanded_dirs.insert(dir);
+                            self.status_hint = Some(format!("Created {clean}").into());
+                            self.refresh_vault_tree();
+                            self.persist_session_snapshot(cx);
+                        }
+                    } else {
+                        self.tabs[idx].custom_title = Some(clean.clone());
+                        self.status_hint = Some(format!("Named {clean}").into());
+                        self.persist_session_snapshot(cx);
+                    }
                 }
                 Err(err) => {
                     window.push_notification(format!("Invalid name: {err}"), cx);
@@ -1266,17 +1325,22 @@ impl NotePadApp {
     }
 
     fn create_note_in_dir(&mut self, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        match create_unique_note_file(&dir, "Note") {
-            Ok(path) => {
-                self.expanded_dirs.insert(dir);
-                self.open_path(path, window, cx);
-                self.refresh_vault_tree();
-                cx.notify();
-            }
-            Err(err) => {
-                window.push_notification(format!("Could not create note: {err}"), cx);
-            }
+        let reserved: HashSet<String> = self
+            .tabs
+            .iter()
+            .filter(|t| t.file_path.is_none() && t.pending_save_dir.as_ref() == Some(&dir))
+            .filter_map(|t| t.custom_title.clone())
+            .collect();
+        let name = next_unique_note_name(&dir, "Note", &reserved);
+        self.expanded_dirs.insert(dir.clone());
+        let idx = self.create_new_tab(None, None, Some(name), "", false, window, cx);
+        if let Some(tab) = self.tabs.get_mut(idx) {
+            tab.pending_save_dir = Some(dir);
+            tab.untitled_index = None;
         }
+        self.status_hint = Some("New note (saves when edited or renamed)".into());
+        self.persist_session_snapshot(cx);
+        cx.notify();
     }
 
     fn prompt_new_folder(&mut self, parent_dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
