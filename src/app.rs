@@ -24,7 +24,7 @@ use gpui_kit::{
     Entity, FocusHandle, Focusable, Hsla, InteractiveElement as _, IntoElement, KeyBinding,
     MouseButton, ParentElement as _, PathPromptOptions, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled, Subscription, WeakEntity, Window, actions, div,
-    prelude::FluentBuilder as _, px, rgb,
+    linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px, rgb,
 };
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -1218,10 +1218,13 @@ impl NotePadApp {
     fn open_settings_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let app_entity = cx.entity().clone();
         let settings_view = cx.new(|cx| SettingsView::new(app_entity, cx));
-        window.open_sheet(cx, move |sheet, _, _| {
-            sheet
-                .title("Preferences")
-                .size(px(440.))
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog
+                .p_0()
+                .close_button(false)
+                .w(px(760.))
+                .max_w(px(760.))
+                .centered()
                 .child(settings_view.clone())
         });
     }
@@ -1239,6 +1242,7 @@ impl NotePadApp {
         let view_ctx = cx.entity().clone();
 
         let sidebar = v_flex()
+            .relative()
             .w(px(248.))
             .flex_shrink_0()
             .h_full()
@@ -1322,14 +1326,15 @@ impl NotePadApp {
                             ),
                     ),
             )
-            // Scrollable Vault Tree
+            // Scrollable Vault Tree with extra bottom padding so items scroll clear of fade
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scrollbar()
                     .px_2()
-                    .py_2()
+                    .pt_2()
+                    .pb_16()
                     .child(
                         v_flex()
                             .gap_0p5()
@@ -1540,32 +1545,43 @@ impl NotePadApp {
                             })),
                     ),
             )
-            // Bottom pinned Settings & Switch Vault footer
+            // Soft gradient fade + pinned Settings footer (no hard horizontal cut)
             .child(
-                div()
-                    .p_2()
-                    .border_t_1()
-                    .border_color(theme.sidebar_border)
+                v_flex()
+                    .occlude()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .right_0()
                     .child(
-                        h_flex()
-                            .id("sb-settings")
-                            .w_full()
-                            .h(px(36.))
-                            .px_2p5()
-                            .gap_2p5()
-                            .items_center()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme.sidebar_accent))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_settings_sheet(window, cx);
-                            }))
-                            .child(
-                                Icon::new(IconName::Settings)
-                                    .size(px(16.))
-                                    .text_color(theme.muted_foreground),
-                            )
-                            .child(Label::new("Settings").text_sm().font_medium()),
+                        div().h(px(28.)).w_full().bg(linear_gradient(
+                            180.,
+                            linear_color_stop(theme.sidebar.opacity(0.0), 0.0),
+                            linear_color_stop(theme.sidebar, 1.0),
+                        )),
+                    )
+                    .child(
+                        div().bg(theme.sidebar).px_2().pb_2().child(
+                            h_flex()
+                                .id("sb-settings")
+                                .w_full()
+                                .h(px(36.))
+                                .px_2p5()
+                                .gap_2p5()
+                                .items_center()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(theme.sidebar_accent))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_settings_sheet(window, cx);
+                                }))
+                                .child(
+                                    Icon::new(IconName::Settings)
+                                        .size(px(16.))
+                                        .text_color(theme.muted_foreground),
+                                )
+                                .child(Label::new("Settings").text_sm().font_medium()),
+                        ),
                     ),
             );
 
@@ -1672,15 +1688,84 @@ fn apply_theme(mode: AppThemeMode, window: &mut Window, cx: &mut App) {
     });
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettingsSection {
+    Appearance,
+    VaultFiles,
+    SavingStatus,
+    Shortcuts,
+}
+
 struct SettingsView {
     app: Entity<NotePadApp>,
+    section: SettingsSection,
     _observe: Subscription,
 }
 
 impl SettingsView {
     fn new(app: Entity<NotePadApp>, cx: &mut Context<Self>) -> Self {
         let _observe = cx.observe(&app, |_, _, cx| cx.notify());
-        Self { app, _observe }
+        Self {
+            app,
+            section: SettingsSection::Appearance,
+            _observe,
+        }
+    }
+
+    fn nav_item(
+        &self,
+        id: &'static str,
+        target: SettingsSection,
+        icon: LucideIcon,
+        label: &'static str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let active = self.section == target;
+
+        h_flex()
+            .id(id)
+            .w_full()
+            .h(px(34.))
+            .px_2p5()
+            .gap_2p5()
+            .items_center()
+            .rounded_md()
+            .cursor_pointer()
+            .when(active, |this| {
+                this.bg(theme.sidebar_accent)
+                    .text_color(theme.sidebar_accent_foreground)
+                    .font_medium()
+            })
+            .when(!active, |this| {
+                this.text_color(theme.sidebar_foreground)
+                    .hover(|s| s.bg(theme.sidebar_accent.opacity(0.6)))
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.section = target;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .w(px(3.))
+                    .h(px(16.))
+                    .rounded_full()
+                    .bg(if active {
+                        theme.primary
+                    } else {
+                        theme.transparent
+                    }),
+            )
+            .child(
+                Icon::from(icon)
+                    .size(px(15.))
+                    .text_color(if active {
+                        theme.foreground
+                    } else {
+                        theme.muted_foreground
+                    }),
+            )
+            .child(Label::new(label).text_sm())
     }
 }
 
@@ -1688,6 +1773,7 @@ impl Render for SettingsView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = self.app.clone();
         let cfg = view.read(cx).config.clone();
+        let theme = cx.theme().clone();
         let effective_dir = cfg.preferred_save_dir();
         let vault_dir_label = cfg.active_vault_dir().display().to_string();
         let default_dir_label = cfg
@@ -1700,6 +1786,25 @@ impl Render for SettingsView {
             .as_ref()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "None yet".to_string());
+
+        let (section_title, section_subtitle) = match self.section {
+            SettingsSection::Appearance => (
+                "Appearance",
+                "Customize theme, typography, layout, and motion accessibility.",
+            ),
+            SettingsSection::VaultFiles => (
+                "Vault & Files",
+                "Configure your Notes Vault folder and default save location.",
+            ),
+            SettingsSection::SavingStatus => (
+                "Saving & Status",
+                "Control debounced auto-save, session restore, and status bar display.",
+            ),
+            SettingsSection::Shortcuts => (
+                "Keyboard Shortcuts",
+                "Essential shortcuts for fast keyboard-driven editing.",
+            ),
+        };
 
         let view_light = view.clone();
         let view_dark = view.clone();
@@ -1715,395 +1820,562 @@ impl Render for SettingsView {
         let view_remember = view.clone();
         let view_autosave = view.clone();
         let view_restore = view.clone();
+        let view_path_toggle = view.clone();
         let view_d1 = view.clone();
         let view_d2 = view.clone();
         let view_d3 = view;
 
-        v_flex()
-            .gap_5()
-            .pb_6()
-            .child(settings_section(
-                "Appearance & Accessibility",
-                v_flex()
-                    .gap_3()
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .items_center()
-                            .child(Label::new("Theme").text_sm())
-                            .child(
-                                h_flex()
-                                    .gap_1p5()
-                                    .child(
-                                        Button::new("theme-light")
-                                            .small()
-                                            .with_variant(if cfg.theme == AppThemeMode::Light {
-                                                gpui_kit::component::button::ButtonVariant::Primary
-                                            } else {
-                                                gpui_kit::component::button::ButtonVariant::Secondary
-                                            })
-                                            .icon(IconName::Sun)
-                                            .label("Light")
-                                            .on_click(move |_, window, cx| {
-                                                view_light.update(cx, |this, cx| {
-                                                    this.set_theme(
-                                                        AppThemeMode::Light,
-                                                        window,
-                                                        cx,
-                                                    );
-                                                });
-                                            }),
-                                    )
-                                    .child(
-                                        Button::new("theme-dark")
-                                            .small()
-                                            .with_variant(if cfg.theme == AppThemeMode::Dark {
-                                                gpui_kit::component::button::ButtonVariant::Primary
-                                            } else {
-                                                gpui_kit::component::button::ButtonVariant::Secondary
-                                            })
-                                            .icon(IconName::Moon)
-                                            .label("Dark")
-                                            .on_click(move |_, window, cx| {
-                                                view_dark.update(cx, |this, cx| {
-                                                    this.set_theme(
-                                                        AppThemeMode::Dark,
-                                                        window,
-                                                        cx,
-                                                    );
-                                                });
-                                            }),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .items_center()
-                            .child(
-                                v_flex()
-                                    .child(Label::new("Animations").text_sm())
-                                    .child(
-                                        Label::new("Disable for reduced-motion accessibility")
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground),
-                                    ),
-                            )
-                            .child(
-                                Switch::new("setting-animations")
-                                    .checked(cfg.animations_enabled)
-                                    .on_change(move |checked, _, cx| {
-                                        view_anim.update(cx, |this, cx| {
-                                            this.set_animations_enabled(*checked, cx);
-                                        });
-                                    }),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .items_center()
-                            .child(Label::new("Font Size").text_sm())
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .items_center()
-                                    .child(
-                                        Button::new("font-minus")
-                                            .small()
-                                            .secondary()
-                                            .icon(IconName::Minus)
-                                            .on_click(move |_, _, cx| {
-                                                view_zoom_out.update(cx, |this, cx| {
-                                                    this.adjust_font_size(-1.0, cx);
-                                                });
-                                            }),
-                                    )
-                                    .child(Label::new(format!("{:.0} px", cfg.font_size)).text_sm())
-                                    .child(
-                                        Button::new("font-plus")
-                                            .small()
-                                            .secondary()
-                                            .icon(IconName::Plus)
-                                            .on_click(move |_, _, cx| {
-                                                view_zoom_in.update(cx, |this, cx| {
-                                                    this.adjust_font_size(1.0, cx);
-                                                });
-                                            }),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .items_center()
-                            .child(Label::new("Monospace Font").text_sm())
-                            .child(
-                                Switch::new("setting-mono")
-                                    .checked(cfg.monospace_font)
-                                    .on_change(move |checked, _, cx| {
-                                        view_mono.update(cx, |this, cx| {
-                                            this.config.monospace_font = *checked;
-                                            let _ = this.config.save();
-                                            cx.notify();
-                                        });
-                                    }),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .items_center()
-                            .child(Label::new("Word Wrap").text_sm())
-                            .child(
-                                Switch::new("setting-wrap")
-                                    .checked(cfg.word_wrap)
-                                    .on_change(move |_, window, cx| {
-                                        view_wrap.update(cx, |this, cx| {
-                                            this.toggle_word_wrap(window, cx);
-                                        });
-                                    }),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .items_center()
-                            .child(Label::new("Line Numbers").text_sm())
-                            .child(
-                                Switch::new("setting-line-numbers")
-                                    .checked(cfg.show_line_numbers)
-                                    .on_change(move |_, window, cx| {
-                                        view_lines.update(cx, |this, cx| {
-                                            this.toggle_line_numbers(window, cx);
-                                        });
-                                    }),
-                            ),
-                    ),
-            ))
-            .child(settings_section(
-                "Vault & Save Folder",
-                v_flex()
-                    .gap_3()
-                    .child(
-                        v_flex()
-                            .gap_1p5()
-                            .child(Label::new("Notes Vault Folder").text_sm())
-                            .child(
-                                div()
-                                    .px_3()
-                                    .py_2()
-                                    .rounded_md()
-                                    .bg(cx.theme().secondary)
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(vault_dir_label),
-                            )
-                            .child(
-                                h_flex().pt_1().child(
+        let body_content: AnyElement = match self.section {
+            SettingsSection::Appearance => v_flex()
+                .child(setting_row(
+                    "Theme",
+                    "Switch between clean Light and neutral-grey Dark mode",
+                    &theme,
+                    true,
+                    h_flex()
+                        .gap_1p5()
+                        .child(
+                            Button::new("theme-light")
+                                .small()
+                                .with_variant(if cfg.theme == AppThemeMode::Light {
+                                    gpui_kit::component::button::ButtonVariant::Primary
+                                } else {
+                                    gpui_kit::component::button::ButtonVariant::Secondary
+                                })
+                                .icon(IconName::Sun)
+                                .label("Light")
+                                .on_click(move |_, window, cx| {
+                                    view_light.update(cx, |this, cx| {
+                                        this.set_theme(AppThemeMode::Light, window, cx);
+                                    });
+                                }),
+                        )
+                        .child(
+                            Button::new("theme-dark")
+                                .small()
+                                .with_variant(if cfg.theme == AppThemeMode::Dark {
+                                    gpui_kit::component::button::ButtonVariant::Primary
+                                } else {
+                                    gpui_kit::component::button::ButtonVariant::Secondary
+                                })
+                                .icon(IconName::Moon)
+                                .label("Dark")
+                                .on_click(move |_, window, cx| {
+                                    view_dark.update(cx, |this, cx| {
+                                        this.set_theme(AppThemeMode::Dark, window, cx);
+                                    });
+                                }),
+                        ),
+                ))
+                .child(setting_row(
+                    "Font Size",
+                    "Adjust editor reading and writing scale",
+                    &theme,
+                    true,
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            Button::new("font-minus")
+                                .small()
+                                .secondary()
+                                .icon(IconName::Minus)
+                                .on_click(move |_, _, cx| {
+                                    view_zoom_out.update(cx, |this, cx| {
+                                        this.adjust_font_size(-1.0, cx);
+                                    });
+                                }),
+                        )
+                        .child(Label::new(format!("{:.0} px", cfg.font_size)).text_sm())
+                        .child(
+                            Button::new("font-plus")
+                                .small()
+                                .secondary()
+                                .icon(IconName::Plus)
+                                .on_click(move |_, _, cx| {
+                                    view_zoom_in.update(cx, |this, cx| {
+                                        this.adjust_font_size(1.0, cx);
+                                    });
+                                }),
+                        ),
+                ))
+                .child(setting_row(
+                    "Monospace Font",
+                    "Use fixed-width font instead of proportional text",
+                    &theme,
+                    true,
+                    Switch::new("setting-mono")
+                        .checked(cfg.monospace_font)
+                        .on_change(move |checked, _, cx| {
+                            view_mono.update(cx, |this, cx| {
+                                this.config.monospace_font = *checked;
+                                let _ = this.config.save();
+                                cx.notify();
+                            });
+                        }),
+                ))
+                .child(setting_row(
+                    "Word Wrap",
+                    "Wrap long lines to fit the editor width",
+                    &theme,
+                    true,
+                    Switch::new("setting-wrap")
+                        .checked(cfg.word_wrap)
+                        .on_change(move |_, window, cx| {
+                            view_wrap.update(cx, |this, cx| {
+                                this.toggle_word_wrap(window, cx);
+                            });
+                        }),
+                ))
+                .child(setting_row(
+                    "Line Numbers",
+                    "Display line numbers in the left gutter",
+                    &theme,
+                    true,
+                    Switch::new("setting-line-numbers")
+                        .checked(cfg.show_line_numbers)
+                        .on_change(move |_, window, cx| {
+                            view_lines.update(cx, |this, cx| {
+                                this.toggle_line_numbers(window, cx);
+                            });
+                        }),
+                ))
+                .child(setting_row(
+                    "Animations",
+                    "Enable smooth UI transitions (disable for reduced motion)",
+                    &theme,
+                    false,
+                    Switch::new("setting-animations")
+                        .checked(cfg.animations_enabled)
+                        .on_change(move |checked, _, cx| {
+                            view_anim.update(cx, |this, cx| {
+                                this.set_animations_enabled(*checked, cx);
+                            });
+                        }),
+                ))
+                .into_any_element(),
+
+            SettingsSection::VaultFiles => v_flex()
+                .child(
+                    v_flex()
+                        .py_3p5()
+                        .gap_2()
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .child(Label::new("Notes Vault Folder").text_sm().font_medium())
+                        .child(
+                            Label::new("Root folder browsed in the left sidebar tree")
+                                .text_xs()
+                                .text_color(theme.muted_foreground),
+                        )
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .px_3()
+                                        .py_1p5()
+                                        .rounded_md()
+                                        .bg(theme.secondary)
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(vault_dir_label),
+                                )
+                                .child(
                                     Button::new("choose-vault-dir")
                                         .small()
                                         .secondary()
                                         .icon(IconName::FolderOpen)
-                                        .label("Change Vault...")
+                                        .label("Change...")
                                         .on_click(move |_, window, cx| {
                                             view_pick_vault.update(cx, |this, cx| {
                                                 this.pick_vault_dir(window, cx);
                                             });
                                         }),
                                 ),
-                            ),
-                    )
-                    .child(
-                        v_flex()
-                            .gap_1p5()
-                            .child(Label::new("Default Save Location").text_sm())
-                            .child(
-                                div()
-                                    .px_3()
-                                    .py_2()
-                                    .rounded_md()
-                                    .bg(cx.theme().secondary)
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(default_dir_label),
-                            )
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .pt_1()
-                                    .child(
-                                        Button::new("choose-default-dir")
+                        ),
+                )
+                .child(
+                    v_flex()
+                        .py_3p5()
+                        .gap_2()
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .child(Label::new("Default Save Location").text_sm().font_medium())
+                        .child(
+                            Label::new("Fallback directory when no recent save folder is set")
+                                .text_xs()
+                                .text_color(theme.muted_foreground),
+                        )
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .px_3()
+                                        .py_1p5()
+                                        .rounded_md()
+                                        .bg(theme.secondary)
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(default_dir_label),
+                                )
+                                .child(
+                                    Button::new("choose-default-dir")
+                                        .small()
+                                        .secondary()
+                                        .icon(IconName::FolderOpen)
+                                        .label("Choose...")
+                                        .on_click(move |_, window, cx| {
+                                            view_pick_dir.update(cx, |this, cx| {
+                                                this.pick_default_save_dir(window, cx);
+                                            });
+                                        }),
+                                )
+                                .when(cfg.default_save_dir.is_some(), |this| {
+                                    this.child(
+                                        Button::new("reset-default-dir")
                                             .small()
-                                            .secondary()
-                                            .icon(IconName::FolderOpen)
-                                            .label("Choose Folder...")
-                                            .on_click(move |_, window, cx| {
-                                                view_pick_dir.update(cx, |this, cx| {
-                                                    this.pick_default_save_dir(window, cx);
+                                            .ghost()
+                                            .label("Reset")
+                                            .on_click(move |_, _, cx| {
+                                                view_clear_dir.update(cx, |this, cx| {
+                                                    this.config.default_save_dir = None;
+                                                    this.refresh_vault_tree();
+                                                    let _ = this.config.save();
+                                                    cx.notify();
                                                 });
                                             }),
                                     )
-                                    .when(cfg.default_save_dir.is_some(), |this| {
-                                        this.child(
-                                            Button::new("reset-default-dir")
-                                                .small()
-                                                .ghost()
-                                                .label("Reset")
-                                                .on_click(move |_, _, cx| {
-                                                    view_clear_dir.update(cx, |this, cx| {
-                                                        this.config.default_save_dir = None;
-                                                        this.refresh_vault_tree();
-                                                        let _ = this.config.save();
-                                                        cx.notify();
-                                                    });
-                                                }),
-                                        )
-                                    }),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .items_center()
-                            .child(
-                                v_flex()
-                                    .child(Label::new("Remember Last Folder").text_sm())
-                                    .child(
-                                        Label::new("Next save opens last used folder")
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground),
-                                    ),
-                            )
-                            .child(
-                                Switch::new("setting-remember-dir")
-                                    .checked(cfg.remember_last_save_dir)
-                                    .on_change(move |checked, _, cx| {
-                                        view_remember.update(cx, |this, cx| {
-                                            this.config.remember_last_save_dir = *checked;
-                                            let _ = this.config.save();
-                                            cx.notify();
-                                        });
-                                    }),
-                            ),
-                    )
+                                }),
+                        ),
+                )
+                .child(setting_row(
+                    "Remember Last Folder",
+                    "Automatically use the last saved folder for the next save",
+                    &theme,
+                    true,
+                    Switch::new("setting-remember-dir")
+                        .checked(cfg.remember_last_save_dir)
+                        .on_change(move |checked, _, cx| {
+                            view_remember.update(cx, |this, cx| {
+                                this.config.remember_last_save_dir = *checked;
+                                let _ = this.config.save();
+                                cx.notify();
+                            });
+                        }),
+                ))
+                .child(
+                    v_flex()
+                        .pt_3p5()
+                        .gap_1()
+                        .child(
+                            Label::new(format!("Last saved folder: {last_dir_label}"))
+                                .text_xs()
+                                .text_color(theme.muted_foreground),
+                        )
+                        .child(
+                            Label::new(format!(
+                                "Next save defaults to: {}",
+                                effective_dir.display()
+                            ))
+                            .text_xs()
+                            .text_color(theme.foreground),
+                        ),
+                )
+                .into_any_element(),
+
+            SettingsSection::SavingStatus => v_flex()
+                .child(setting_row(
+                    "Auto-Save Files",
+                    "Save file-backed notes after typing pauses (reduces SSD wear)",
+                    &theme,
+                    true,
+                    Switch::new("setting-autosave")
+                        .checked(cfg.auto_save)
+                        .on_change(move |checked, _, cx| {
+                            view_autosave.update(cx, |this, cx| {
+                                this.config.auto_save = *checked;
+                                let _ = this.config.save();
+                                cx.notify();
+                            });
+                        }),
+                ))
+                .child(setting_row(
+                    "Idle Write Delay",
+                    "Wait time after last keystroke before auto-saving",
+                    &theme,
+                    true,
+                    h_flex()
+                        .gap_1p5()
+                        .child(delay_btn(
+                            "delay-1500",
+                            "1.5s",
+                            1500,
+                            cfg.auto_save_delay_ms,
+                            view_d1,
+                        ))
+                        .child(delay_btn(
+                            "delay-2500",
+                            "2.5s",
+                            2500,
+                            cfg.auto_save_delay_ms,
+                            view_d2,
+                        ))
+                        .child(delay_btn(
+                            "delay-5000",
+                            "5s",
+                            5000,
+                            cfg.auto_save_delay_ms,
+                            view_d3,
+                        )),
+                ))
+                .child(setting_row(
+                    "Restore Session",
+                    "Keep open tabs and unsaved scratch drafts across restarts",
+                    &theme,
+                    true,
+                    Switch::new("setting-restore")
+                        .checked(cfg.restore_session)
+                        .on_change(move |checked, _, cx| {
+                            view_restore.update(cx, |this, cx| {
+                                this.config.restore_session = *checked;
+                                if !*checked {
+                                    this.session_store.clear();
+                                } else {
+                                    this.persist_session_snapshot(cx);
+                                }
+                                let _ = this.config.save();
+                                cx.notify();
+                            });
+                        }),
+                ))
+                .child(setting_row(
+                    "Show File Path in Editor",
+                    "Display full file path and save hints at the bottom-left",
+                    &theme,
+                    false,
+                    Switch::new("setting-status-path")
+                        .checked(cfg.show_status_bar_path)
+                        .on_change(move |checked, _, cx| {
+                            view_path_toggle.update(cx, |this, cx| {
+                                this.config.show_status_bar_path = *checked;
+                                let _ = this.config.save();
+                                cx.notify();
+                            });
+                        }),
+                ))
+                .into_any_element(),
+
+            SettingsSection::Shortcuts => v_flex()
+                .child(shortcut_row("New Tab", "Ctrl+N", &theme, true))
+                .child(shortcut_row("Open File", "Ctrl+O", &theme, true))
+                .child(shortcut_row("Save / Save As", "Ctrl+S / Ctrl+Shift+S", &theme, true))
+                .child(shortcut_row("Close Tab", "Ctrl+W or Middle-Click", &theme, true))
+                .child(shortcut_row("Find / Replace", "Ctrl+F / Ctrl+H", &theme, true))
+                .child(shortcut_row("Toggle Vault Sidebar", "Ctrl+B", &theme, true))
+                .child(shortcut_row("Toggle Dark / Light", "Ctrl+Shift+T", &theme, true))
+                .child(shortcut_row("Word Wrap / Line Numbers", "Alt+Z / Ctrl+Shift+L", &theme, true))
+                .child(shortcut_row("Zoom Text", "Ctrl+= / Ctrl+- / Ctrl+0", &theme, false))
+                .into_any_element(),
+        };
+
+        h_flex()
+            .w_full()
+            .h(px(500.))
+            .rounded(theme.radius_lg)
+            .overflow_hidden()
+            // Left Navigation Column
+            .child(
+                v_flex()
+                    .w(px(208.))
+                    .h_full()
+                    .flex_shrink_0()
+                    .bg(theme.sidebar)
+                    .border_r_1()
+                    .border_color(theme.sidebar_border)
+                    .p_4()
+                    .justify_between()
                     .child(
                         v_flex()
-                            .gap_1()
+                            .gap_4()
                             .child(
-                                Label::new(format!("Last saved folder: {last_dir_label}"))
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground),
+                                Label::new("Settings")
+                                    .text_base()
+                                    .font_semibold()
+                                    .px_1p5()
+                                    .text_color(theme.foreground),
                             )
-                            .child(
-                                Label::new(format!(
-                                    "Next save defaults to: {}",
-                                    effective_dir.display()
-                                ))
-                                .text_xs()
-                                .text_color(cx.theme().foreground),
-                            ),
-                    ),
-            ))
-            .child(settings_section(
-                "Auto-Save & Session",
-                v_flex()
-                    .gap_3()
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .items_center()
                             .child(
                                 v_flex()
-                                    .child(Label::new("Auto-Save Files").text_sm())
+                                    .gap_1()
                                     .child(
-                                        Label::new("Debounced writes protect SSD")
+                                        div()
+                                            .px_2p5()
+                                            .pb_1()
                                             .text_xs()
-                                            .text_color(cx.theme().muted_foreground),
-                                    ),
-                            )
-                            .child(
-                                Switch::new("setting-autosave")
-                                    .checked(cfg.auto_save)
-                                    .on_change(move |checked, _, cx| {
-                                        view_autosave.update(cx, |this, cx| {
-                                            this.config.auto_save = *checked;
-                                            let _ = this.config.save();
-                                            cx.notify();
-                                        });
-                                    }),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .items_center()
-                            .child(Label::new("Idle Write Delay").text_sm())
-                            .child(
-                                h_flex()
-                                    .gap_1p5()
-                                    .child(delay_btn(
-                                        "delay-1500",
-                                        "1.5s",
-                                        1500,
-                                        cfg.auto_save_delay_ms,
-                                        view_d1,
+                                            .font_medium()
+                                            .text_color(theme.muted_foreground)
+                                            .child("Preferences"),
+                                    )
+                                    .child(self.nav_item(
+                                        "nav-appearance",
+                                        SettingsSection::Appearance,
+                                        LucideIcon::Palette,
+                                        "Appearance",
+                                        cx,
                                     ))
-                                    .child(delay_btn(
-                                        "delay-2500",
-                                        "2.5s",
-                                        2500,
-                                        cfg.auto_save_delay_ms,
-                                        view_d2,
+                                    .child(self.nav_item(
+                                        "nav-vault",
+                                        SettingsSection::VaultFiles,
+                                        LucideIcon::FolderOpen,
+                                        "Vault & Files",
+                                        cx,
                                     ))
-                                    .child(delay_btn(
-                                        "delay-5000",
-                                        "5s",
-                                        5000,
-                                        cfg.auto_save_delay_ms,
-                                        view_d3,
+                                    .child(self.nav_item(
+                                        "nav-saving",
+                                        SettingsSection::SavingStatus,
+                                        LucideIcon::SlidersHorizontal,
+                                        "Saving & Status",
+                                        cx,
+                                    ))
+                                    .child(self.nav_item(
+                                        "nav-shortcuts",
+                                        SettingsSection::Shortcuts,
+                                        LucideIcon::Keyboard,
+                                        "Shortcuts",
+                                        cx,
                                     )),
                             ),
                     )
                     .child(
+                        div()
+                            .px_2()
+                            .pt_3()
+                            .border_t_1()
+                            .border_color(theme.sidebar_border)
+                            .child(
+                                Label::new("NotePad v0.1.0")
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground),
+                            ),
+                    ),
+            )
+            // Right Content Column
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .bg(theme.background)
+                    .child(
                         h_flex()
+                            .px_6()
+                            .py_4()
+                            .border_b_1()
+                            .border_color(theme.border)
+                            .items_start()
                             .justify_between()
-                            .items_center()
                             .child(
                                 v_flex()
-                                    .child(Label::new("Restore Session").text_sm())
+                                    .gap_1()
+                                    .child(Label::new(section_title).text_base().font_semibold())
                                     .child(
-                                        Label::new("Keep open tabs & drafts across restarts")
+                                        Label::new(section_subtitle)
                                             .text_xs()
-                                            .text_color(cx.theme().muted_foreground),
+                                            .text_color(theme.muted_foreground),
                                     ),
                             )
                             .child(
-                                Switch::new("setting-restore")
-                                    .checked(cfg.restore_session)
-                                    .on_change(move |checked, _, cx| {
-                                        view_restore.update(cx, |this, cx| {
-                                            this.config.restore_session = *checked;
-                                            if !*checked {
-                                                this.session_store.clear();
-                                            } else {
-                                                this.persist_session_snapshot(cx);
-                                            }
-                                            let _ = this.config.save();
-                                            cx.notify();
-                                        });
+                                Button::new("settings-x")
+                                    .ghost()
+                                    .small()
+                                    .icon(Icon::new(IconName::Close).size(px(16.)))
+                                    .on_click(|_, window, cx| {
+                                        window.close_dialog(cx);
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scrollbar()
+                            .px_6()
+                            .py_2()
+                            .child(body_content),
+                    )
+                    .child(
+                        h_flex()
+                            .px_6()
+                            .py_3()
+                            .border_t_1()
+                            .border_color(theme.border)
+                            .justify_end()
+                            .child(
+                                Button::new("settings-close")
+                                    .secondary()
+                                    .label("Close")
+                                    .on_click(|_, window, cx| {
+                                        window.close_dialog(cx);
                                     }),
                             ),
                     ),
-            ))
+            )
     }
 }
 
-fn settings_section(title: &str, content: impl IntoElement) -> impl IntoElement {
-    v_flex()
-        .gap_2p5()
-        .child(Label::new(title.to_string()).text_sm().font_semibold())
-        .child(content)
+fn setting_row(
+    title: &str,
+    description: &str,
+    theme: &Theme,
+    divider: bool,
+    control: impl IntoElement,
+) -> impl IntoElement {
+    h_flex()
+        .py_3p5()
+        .gap_4()
+        .items_center()
+        .justify_between()
+        .when(divider, |this| this.border_b_1().border_color(theme.border))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_0p5()
+                .child(Label::new(title.to_string()).text_sm().font_medium())
+                .child(
+                    Label::new(description.to_string())
+                        .text_xs()
+                        .text_color(theme.muted_foreground),
+                ),
+        )
+        .child(div().flex_shrink_0().child(control))
+}
+
+fn shortcut_row(label: &str, keys: &str, theme: &Theme, divider: bool) -> impl IntoElement {
+    h_flex()
+        .py_2p5()
+        .items_center()
+        .justify_between()
+        .when(divider, |this| this.border_b_1().border_color(theme.border))
+        .child(Label::new(label.to_string()).text_sm())
+        .child(
+            div()
+                .px_2p5()
+                .py_1()
+                .rounded_md()
+                .bg(theme.secondary)
+                .text_xs()
+                .text_color(theme.foreground)
+                .child(keys.to_string()),
+        )
 }
 
 fn delay_btn(
@@ -2144,6 +2416,7 @@ impl Render for NotePadApp {
         } else {
             None
         };
+        let sidebar_open = sidebar_el.is_some();
         let theme = cx.theme();
         let radii = window_corner_radii(window, cx);
         let active_tab = self.active_tab();
@@ -2266,8 +2539,15 @@ impl Render for NotePadApp {
                             .items_center()
                             .child(
                                 h_flex()
+                                    .id("tb-left-group")
                                     .gap_1p5()
                                     .items_center()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(|_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
                                     .child(
                                         Button::new("tb-sidebar")
                                             .ghost()
@@ -2344,7 +2624,7 @@ impl Render for NotePadApp {
                                             .mx_1()
                                             .bg(theme.border),
                                     )
-                                    // Editable Filename in Header
+                                    // Clean borderless Editable Filename in Header
                                     .child(
                                         h_flex()
                                             .gap_2()
@@ -2355,13 +2635,13 @@ impl Render for NotePadApp {
                                                     |this, input| {
                                                         this.child(
                                                             div()
-                                                                .w(px(220.))
-                                                                .on_mouse_down(
-                                                                    MouseButton::Left,
-                                                                    |_, _, cx| {
-                                                                        cx.stop_propagation();
-                                                                    },
-                                                                )
+                                                                .w(px(210.))
+                                                                .px_2()
+                                                                .py_0p5()
+                                                                .rounded_md()
+                                                                .bg(theme.secondary.opacity(0.65))
+                                                                .border_b_1()
+                                                                .border_color(theme.primary)
                                                                 .on_action(cx.listener(
                                                                     |this,
                                                                      _: &Escape,
@@ -2375,7 +2655,11 @@ impl Render for NotePadApp {
                                                                     },
                                                                 ))
                                                                 .child(
-                                                                    Input::new(&input).small(),
+                                                                    Input::new(&input)
+                                                                        .small()
+                                                                        .appearance(false)
+                                                                        .bordered(false)
+                                                                        .focus_bordered(false),
                                                                 ),
                                                         )
                                                     },
@@ -2392,10 +2676,6 @@ impl Render for NotePadApp {
                                                         .rounded_md()
                                                         .cursor_pointer()
                                                         .hover(|s| s.bg(theme.secondary))
-                                                        .on_mouse_down(
-                                                            MouseButton::Left,
-                                                            |_, _, cx| cx.stop_propagation(),
-                                                        )
                                                         .on_click(cx.listener(
                                                             |this, _, window, cx| {
                                                                 this.begin_header_rename(
@@ -2439,8 +2719,15 @@ impl Render for NotePadApp {
                             )
                             .child(
                                 h_flex()
+                                    .id("tb-right-group")
                                     .gap_1()
                                     .items_center()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(|_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
                                     .child(
                                         Button::new("tb-find")
                                             .ghost()
@@ -2482,15 +2769,6 @@ impl Render for NotePadApp {
                                             .tooltip("Toggle Dark / Light Theme (Ctrl+Shift+T)")
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.toggle_theme(window, cx);
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("tb-settings")
-                                            .ghost()
-                                            .icon(Icon::new(IconName::Settings).size(px(17.)))
-                                            .tooltip("Preferences (Ctrl+,)")
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.open_settings_sheet(window, cx);
                                             })),
                                     ),
                             ),
@@ -2654,15 +2932,21 @@ impl Render for NotePadApp {
                                             ),
                                     ),
                             )
-                            // Editorial Writing Canvas
+                            // Editorial Writing Canvas + Obsidian-style Floating Corner Status Pill
                             .child(
                                 div()
+                                    .relative()
                                     .flex_1()
                                     .min_h_0()
                                     .w_full()
                                     .bg(theme.background)
+                                    .rounded_br(radii.bottom_right)
+                                    .when(!sidebar_open, |this| {
+                                        this.rounded_bl(radii.bottom_left)
+                                    })
                                     .px_8()
-                                    .py_5()
+                                    .pt_5()
+                                    .pb_10()
                                     .when_some(
                                         active_tab.map(|t| t.editor.clone()),
                                         |this, editor| {
@@ -2675,76 +2959,86 @@ impl Render for NotePadApp {
                                                     .text_size(px(self.config.font_size)),
                                             )
                                         },
+                                    )
+                                    // Optional bottom-left path pill (disabled by default; toggle in Settings)
+                                    .when(self.config.show_status_bar_path, |this| {
+                                        this.child(
+                                            h_flex()
+                                                .absolute()
+                                                .bottom_0()
+                                                .left_0()
+                                                .max_w(px(460.))
+                                                .gap_2()
+                                                .items_center()
+                                                .px_3()
+                                                .py_1()
+                                                .bg(theme.tab_bar)
+                                                .border_t_1()
+                                                .border_r_1()
+                                                .border_color(theme.border)
+                                                .rounded_tr(px(8.))
+                                                .text_xs()
+                                                .text_color(theme.muted_foreground)
+                                                .child(
+                                                    Label::new(active_path_label)
+                                                        .text_xs()
+                                                        .truncate(),
+                                                )
+                                                .when_some(self.status_hint.clone(), |this, hint| {
+                                                    this.child(Label::new("·").text_xs())
+                                                        .child(
+                                                            Label::new(hint)
+                                                                .text_xs()
+                                                                .flex_shrink_0()
+                                                                .text_color(theme.foreground),
+                                                        )
+                                                }),
+                                        )
+                                    })
+                                    // Obsidian-style bottom-right corner stats pill inside the editor
+                                    .child(
+                                        h_flex()
+                                            .absolute()
+                                            .bottom_0()
+                                            .right_0()
+                                            .gap_2p5()
+                                            .items_center()
+                                            .px_3()
+                                            .py_1()
+                                            .bg(theme.tab_bar)
+                                            .border_t_1()
+                                            .border_l_1()
+                                            .border_color(theme.border)
+                                            .rounded_tl(px(8.))
+                                            .rounded_br(radii.bottom_right)
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(
+                                                Icon::from(LucideIcon::Pencil)
+                                                    .size(px(12.))
+                                                    .text_color(theme.muted_foreground),
+                                            )
+                                            .child(Label::new(format!("{} words", stats.words)))
+                                            .child(Label::new(format!("{} chars", stats.chars)))
+                                            .child(Label::new(format!(
+                                                "Ln {}, Col {}",
+                                                stats.cursor_line, stats.cursor_col
+                                            )))
+                                            .child(
+                                                Icon::from(if self.config.auto_save {
+                                                    LucideIcon::CircleCheck
+                                                } else {
+                                                    LucideIcon::Save
+                                                })
+                                                .size(px(12.))
+                                                .text_color(if active_dirty {
+                                                    theme.muted_foreground
+                                                } else {
+                                                    theme.primary
+                                                }),
+                                            ),
                                     ),
                             ),
-                    ),
-            )
-            // 3. Clean Bottom Status Bar
-            .child(
-                h_flex()
-                    .w_full()
-                    .h(px(34.))
-                    .flex_shrink_0()
-                    .px_4()
-                    .bg(theme.title_bar)
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .rounded_bl(radii.bottom_left)
-                    .rounded_br(radii.bottom_right)
-                    .items_center()
-                    .justify_between()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .gap_2()
-                            .items_center()
-                            .min_w_0()
-                            .mr_4()
-                            .overflow_hidden()
-                            .when(self.config.auto_save, |this| {
-                                this.child(
-                                    div()
-                                        .size(px(7.))
-                                        .flex_shrink_0()
-                                        .rounded_full()
-                                        .bg(theme.primary),
-                                )
-                            })
-                            .child(
-                                Label::new(active_path_label)
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .truncate(),
-                            )
-                            .when_some(self.status_hint.clone(), |this, hint| {
-                                this.child(Label::new("·").text_xs().flex_shrink_0()).child(
-                                    Label::new(hint)
-                                        .text_xs()
-                                        .flex_shrink_0()
-                                        .text_color(theme.primary),
-                                )
-                            }),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_3()
-                            .flex_shrink_0()
-                            .items_center()
-                            .child(Label::new(format!(
-                                "Ln {}, Col {}",
-                                stats.cursor_line, stats.cursor_col
-                            )))
-                            .child(Label::new(format!("{} words", stats.words)))
-                            .child(Label::new(format!("{} chars", stats.chars)))
-                            .child(Label::new(format!("{} lines", stats.lines)))
-                            .child(Label::new(if self.config.word_wrap {
-                                "Wrap"
-                            } else {
-                                "No Wrap"
-                            }))
-                            .child(Label::new("UTF-8")),
                     ),
             )
     }
