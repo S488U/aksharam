@@ -1,4 +1,5 @@
 use crate::fs_util::atomic_write_if_changed;
+use crate::themes::CustomTheme;
 use anyhow::Result;
 use directories::{ProjectDirs, UserDirs};
 use serde::{Deserialize, Serialize};
@@ -22,6 +23,14 @@ impl Default for AppThemeMode {
 #[serde(default)]
 pub struct AppConfig {
     pub theme: AppThemeMode,
+    /// Active built-in preset id (e.g. "editorial-light", "charcoal-grey", "nord", ...).
+    pub theme_id: Option<String>,
+    /// Optional hex accent override (e.g. "#2563EB").
+    pub custom_accent: Option<String>,
+    /// Name of active user-built custom theme, if selected.
+    pub active_custom_theme: Option<String>,
+    /// Saved custom themes built by the user.
+    pub custom_themes: Vec<CustomTheme>,
     /// User-configured explicit default save directory (used if set, or as fallback).
     pub default_save_dir: Option<PathBuf>,
     /// Root folder for the Vault sidebar explorer. Falls back to default_save_dir / Documents.
@@ -56,6 +65,10 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             theme: AppThemeMode::Light,
+            theme_id: Some("editorial-light".to_string()),
+            custom_accent: None,
+            active_custom_theme: None,
+            custom_themes: Vec::new(),
             default_save_dir: None,
             vault_dir: None,
             last_save_dir: None,
@@ -75,6 +88,15 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
+    pub fn effective_preset_id(&self) -> &str {
+        if let Some(id) = &self.theme_id {
+            return id.as_str();
+        }
+        match self.theme {
+            AppThemeMode::Light => "editorial-light",
+            AppThemeMode::Dark => "charcoal-grey",
+        }
+    }
     /// Resolves the directory to pre-select in Open/Save dialogs.
     ///
     /// Priority:

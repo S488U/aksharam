@@ -2,6 +2,10 @@ use crate::config::{AppConfig, AppThemeMode};
 use crate::editor_tab::TabDocument;
 use crate::fs_util::atomic_write;
 use crate::session::{SessionManifest, SessionStore, SessionTab};
+use crate::themes::{
+    ACCENT_SWATCHES, CustomTheme, THEME_PRESETS, apply_resolved_theme, hex_color, parse_hex_rgb,
+    resolve_palette,
+};
 use crate::vault::{
     VaultEntry, create_unique_note_file, rename_entry, scan_vault_tree, validate_entry_name,
 };
@@ -16,15 +20,15 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, Theme, ThemeMode, TitleBar,
+    ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, Theme, TitleBar,
     WindowExt as _, animation::ease_out_cubic, h_flex, v_flex, window_corner_radii,
 };
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, AppContext as _, ClipboardItem, Context,
-    Entity, FocusHandle, Focusable, Hsla, InteractiveElement as _, IntoElement, KeyBinding,
+    Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding,
     MouseButton, ParentElement as _, PathPromptOptions, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled, Subscription, WeakEntity, Window, actions, div,
-    linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px, rgb,
+    linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px,
 };
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -109,7 +113,7 @@ pub struct NotePadApp {
 impl NotePadApp {
     pub fn new(cli_paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let config = AppConfig::load();
-        apply_theme(config.theme, window, cx);
+        apply_config_theme(&config, None, window, cx);
         apply_animations_preference(config.animations_enabled, cx);
 
         let session_store = SessionStore::default_store();
@@ -1140,22 +1144,51 @@ impl NotePadApp {
     }
 
     fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.config.theme = match self.config.theme {
-            AppThemeMode::Dark => AppThemeMode::Light,
-            AppThemeMode::Light => AppThemeMode::Dark,
+        let next_preset = match self.config.theme {
+            AppThemeMode::Dark => "editorial-light",
+            AppThemeMode::Light => "charcoal-grey",
         };
-        apply_theme(self.config.theme, window, cx);
+        self.select_preset_theme(next_preset, window, cx);
+    }
+
+    fn select_preset_theme(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let preset = crate::themes::find_preset(id);
+        self.config.theme = if preset.is_dark {
+            AppThemeMode::Dark
+        } else {
+            AppThemeMode::Light
+        };
+        self.config.theme_id = Some(preset.id.to_string());
+        self.config.active_custom_theme = None;
+        apply_config_theme(&self.config, None, window, cx);
         let _ = self.config.save();
         cx.notify();
     }
 
-    fn set_theme(&mut self, mode: AppThemeMode, window: &mut Window, cx: &mut Context<Self>) {
-        if self.config.theme != mode {
-            self.config.theme = mode;
-            apply_theme(mode, window, cx);
+    fn select_custom_theme(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ct) = self.config.custom_themes.iter().find(|c| c.name == name) {
+            self.config.theme = if ct.is_dark {
+                AppThemeMode::Dark
+            } else {
+                AppThemeMode::Light
+            };
+            self.config.active_custom_theme = Some(name.to_string());
+            apply_config_theme(&self.config, None, window, cx);
             let _ = self.config.save();
             cx.notify();
         }
+    }
+
+    fn set_custom_accent(
+        &mut self,
+        accent_hex: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.config.custom_accent = accent_hex;
+        apply_config_theme(&self.config, None, window, cx);
+        let _ = self.config.save();
+        cx.notify();
     }
 
     fn set_animations_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -1217,7 +1250,8 @@ impl NotePadApp {
 
     fn open_settings_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let app_entity = cx.entity().clone();
-        let settings_view = cx.new(|cx| SettingsView::new(app_entity, cx));
+        let cfg = self.config.clone();
+        let settings_view = cx.new(|cx| SettingsView::new(app_entity, cfg, window, cx));
         window.open_dialog(cx, move |dialog, _, _| {
             dialog
                 .p_0()
@@ -1599,10 +1633,6 @@ impl NotePadApp {
     }
 }
 
-fn hex_color(hex: u32) -> Hsla {
-    rgb(hex).into()
-}
-
 fn apply_animations_preference(enabled: bool, cx: &mut App) {
     let pref = if enabled {
         ReduceMotionPreference::Allow
@@ -1612,85 +1642,28 @@ fn apply_animations_preference(enabled: bool, cx: &mut App) {
     set_reduce_motion_preference(pref, cx);
 }
 
-fn apply_theme(mode: AppThemeMode, window: &mut Window, cx: &mut App) {
-    let target = match mode {
-        AppThemeMode::Light => ThemeMode::Light,
-        AppThemeMode::Dark => ThemeMode::Dark,
-    };
-    Theme::change(target, Some(window), cx);
-
-    Theme::update(cx, |theme| {
-        theme.radius = px(8.);
-        theme.radius_lg = px(12.);
-        theme.window_radius = px(12.);
-
-        match mode {
-            AppThemeMode::Light => {
-                theme.colors.background = hex_color(0xffffff);
-                theme.colors.foreground = hex_color(0x18181b);
-                theme.colors.muted = hex_color(0xf4f4f6);
-                theme.colors.muted_foreground = hex_color(0x71717a);
-                theme.colors.border = hex_color(0xe4e5ea);
-                theme.colors.window_border = hex_color(0xd4d6de);
-                theme.colors.title_bar = hex_color(0xf8f8fa);
-                theme.colors.title_bar_border = hex_color(0xe4e5ea);
-                theme.colors.tab_bar = hex_color(0xf4f4f6);
-                theme.colors.tab = hex_color(0xf4f4f6);
-                theme.colors.tab_foreground = hex_color(0x52525b);
-                theme.colors.tab_active = hex_color(0xffffff);
-                theme.colors.tab_active_foreground = hex_color(0x18181b);
-                theme.colors.sidebar = hex_color(0xf3f4f6);
-                theme.colors.sidebar_foreground = hex_color(0x27272a);
-                theme.colors.sidebar_border = hex_color(0xe4e5ea);
-                theme.colors.sidebar_accent = hex_color(0xe5e7eb);
-                theme.colors.sidebar_accent_foreground = hex_color(0x18181b);
-                theme.colors.secondary = hex_color(0xf1f2f5);
-                theme.colors.secondary_hover = hex_color(0xe6e8ee);
-                theme.colors.secondary_foreground = hex_color(0x27272a);
-                theme.colors.accent = hex_color(0xecedf1);
-                theme.colors.accent_foreground = hex_color(0x18181b);
-                theme.colors.primary = hex_color(0x2563eb);
-                theme.colors.primary_hover = hex_color(0x1d4ed8);
-                theme.colors.primary_foreground = hex_color(0xffffff);
-            }
-            // Neutral charcoal-grey palette with zero midnight-blue tint.
-            AppThemeMode::Dark => {
-                theme.colors.background = hex_color(0x1e1e1e);
-                theme.colors.foreground = hex_color(0xe5e5e5);
-                theme.colors.muted = hex_color(0x252525);
-                theme.colors.muted_foreground = hex_color(0x909090);
-                theme.colors.border = hex_color(0x2e2e2e);
-                theme.colors.window_border = hex_color(0x3a3a3a);
-                theme.colors.title_bar = hex_color(0x161616);
-                theme.colors.title_bar_border = hex_color(0x292929);
-                theme.colors.tab_bar = hex_color(0x181818);
-                theme.colors.tab = hex_color(0x181818);
-                theme.colors.tab_foreground = hex_color(0x969696);
-                theme.colors.tab_active = hex_color(0x1e1e1e);
-                theme.colors.tab_active_foreground = hex_color(0xeeeeee);
-                theme.colors.sidebar = hex_color(0x171717);
-                theme.colors.sidebar_foreground = hex_color(0xd4d4d4);
-                theme.colors.sidebar_border = hex_color(0x282828);
-                theme.colors.sidebar_accent = hex_color(0x272727);
-                theme.colors.sidebar_accent_foreground = hex_color(0xf2f2f2);
-                theme.colors.secondary = hex_color(0x262626);
-                theme.colors.secondary_hover = hex_color(0x323232);
-                theme.colors.secondary_foreground = hex_color(0xe5e5e5);
-                theme.colors.accent = hex_color(0x2a2a2a);
-                theme.colors.accent_foreground = hex_color(0xf0f0f0);
-                theme.colors.primary = hex_color(0xd4d4d4);
-                theme.colors.primary_hover = hex_color(0xe5e5e5);
-                theme.colors.primary_foreground = hex_color(0x171717);
-                theme.colors.switch = hex_color(0x4a4a4a);
-                theme.colors.switch_thumb = hex_color(0xf5f5f5);
-            }
-        }
-    });
+fn apply_config_theme(
+    config: &AppConfig,
+    mono_font_override: Option<SharedString>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let custom = config
+        .active_custom_theme
+        .as_deref()
+        .and_then(|name| config.custom_themes.iter().find(|c| c.name == name));
+    let palette = resolve_palette(
+        config.effective_preset_id(),
+        config.custom_accent.as_deref(),
+        custom,
+    );
+    apply_resolved_theme(&palette, mono_font_override, window, cx);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SettingsSection {
     Appearance,
+    Themes,
     VaultFiles,
     SavingStatus,
     Shortcuts,
@@ -1699,15 +1672,89 @@ enum SettingsSection {
 struct SettingsView {
     app: Entity<NotePadApp>,
     section: SettingsSection,
+    accent_input: Entity<InputState>,
+    ct_name: Entity<InputState>,
+    ct_bg: Entity<InputState>,
+    ct_sidebar: Entity<InputState>,
+    ct_surface: Entity<InputState>,
+    ct_border: Entity<InputState>,
+    ct_fg: Entity<InputState>,
+    ct_muted: Entity<InputState>,
+    ct_accent: Entity<InputState>,
+    ct_is_dark: bool,
     _observe: Subscription,
 }
 
 impl SettingsView {
-    fn new(app: Entity<NotePadApp>, cx: &mut Context<Self>) -> Self {
+    fn new(
+        app: Entity<NotePadApp>,
+        cfg: AppConfig,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let accent_input = cx.new(|cx| {
+            let mut s = InputState::new(window, cx).placeholder("#2563EB");
+            if let Some(hex) = &cfg.custom_accent {
+                s.set_value(hex, window, cx);
+            }
+            s
+        });
+        let defaults = CustomTheme::default();
+        let ct_name = cx.new(|cx| {
+            let mut s = InputState::new(window, cx).placeholder("Theme name");
+            s.set_value(&defaults.name, window, cx);
+            s
+        });
+        let ct_bg = cx.new(|cx| {
+            let mut s = InputState::new(window, cx);
+            s.set_value(&defaults.background, window, cx);
+            s
+        });
+        let ct_sidebar = cx.new(|cx| {
+            let mut s = InputState::new(window, cx);
+            s.set_value(&defaults.sidebar, window, cx);
+            s
+        });
+        let ct_surface = cx.new(|cx| {
+            let mut s = InputState::new(window, cx);
+            s.set_value(&defaults.surface, window, cx);
+            s
+        });
+        let ct_border = cx.new(|cx| {
+            let mut s = InputState::new(window, cx);
+            s.set_value(&defaults.border, window, cx);
+            s
+        });
+        let ct_fg = cx.new(|cx| {
+            let mut s = InputState::new(window, cx);
+            s.set_value(&defaults.foreground, window, cx);
+            s
+        });
+        let ct_muted = cx.new(|cx| {
+            let mut s = InputState::new(window, cx);
+            s.set_value(&defaults.muted_foreground, window, cx);
+            s
+        });
+        let ct_accent = cx.new(|cx| {
+            let mut s = InputState::new(window, cx);
+            s.set_value(&defaults.accent, window, cx);
+            s
+        });
+
         let _observe = cx.observe(&app, |_, _, cx| cx.notify());
         Self {
             app,
             section: SettingsSection::Appearance,
+            accent_input,
+            ct_name,
+            ct_bg,
+            ct_sidebar,
+            ct_surface,
+            ct_border,
+            ct_fg,
+            ct_muted,
+            ct_accent,
+            ct_is_dark: defaults.is_dark,
             _observe,
         }
     }
@@ -1767,6 +1814,55 @@ impl SettingsView {
             )
             .child(Label::new(label).text_sm())
     }
+
+    fn save_custom_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.ct_name.read(cx).value().trim().to_string();
+        if name.is_empty() {
+            window.push_notification("Custom theme name cannot be empty.", cx);
+            return;
+        }
+        let checks = [
+            ("Background", self.ct_bg.read(cx).value().to_string()),
+            ("Sidebar", self.ct_sidebar.read(cx).value().to_string()),
+            ("Surface", self.ct_surface.read(cx).value().to_string()),
+            ("Border", self.ct_border.read(cx).value().to_string()),
+            ("Text", self.ct_fg.read(cx).value().to_string()),
+            ("Muted", self.ct_muted.read(cx).value().to_string()),
+            ("Accent", self.ct_accent.read(cx).value().to_string()),
+        ];
+        for (field, val) in &checks {
+            if parse_hex_rgb(val).is_none() {
+                window.push_notification(
+                    format!("{field} color must be a valid #RRGGBB hex value."),
+                    cx,
+                );
+                return;
+            }
+        }
+
+        let custom = CustomTheme {
+            name: name.clone(),
+            is_dark: self.ct_is_dark,
+            background: checks[0].1.clone(),
+            sidebar: checks[1].1.clone(),
+            surface: checks[2].1.clone(),
+            border: checks[3].1.clone(),
+            foreground: checks[4].1.clone(),
+            muted_foreground: checks[5].1.clone(),
+            accent: checks[6].1.clone(),
+        };
+
+        self.app.update(cx, |app, cx| {
+            if let Some(existing) = app.config.custom_themes.iter_mut().find(|c| c.name == name) {
+                *existing = custom;
+            } else {
+                app.config.custom_themes.push(custom);
+            }
+            app.config.custom_accent = None;
+            app.select_custom_theme(&name, window, cx);
+        });
+        window.push_notification(format!("Saved & applied \"{name}\""), cx);
+    }
 }
 
 impl Render for SettingsView {
@@ -1791,6 +1887,10 @@ impl Render for SettingsView {
             SettingsSection::Appearance => (
                 "Appearance",
                 "Customize theme, typography, layout, and motion accessibility.",
+            ),
+            SettingsSection::Themes => (
+                "Themes & Accent",
+                "Pick a built-in theme, customize accent colour, or build your own palette.",
             ),
             SettingsSection::VaultFiles => (
                 "Vault & Files",
@@ -1823,13 +1923,13 @@ impl Render for SettingsView {
         let view_path_toggle = view.clone();
         let view_d1 = view.clone();
         let view_d2 = view.clone();
-        let view_d3 = view;
+        let view_d3 = view.clone();
 
         let body_content: AnyElement = match self.section {
             SettingsSection::Appearance => v_flex()
                 .child(setting_row(
-                    "Theme",
-                    "Switch between clean Light and neutral-grey Dark mode",
+                    "Quick Mode",
+                    "Switch quickly between Editorial Light and Charcoal Grey",
                     &theme,
                     true,
                     h_flex()
@@ -1846,7 +1946,7 @@ impl Render for SettingsView {
                                 .label("Light")
                                 .on_click(move |_, window, cx| {
                                     view_light.update(cx, |this, cx| {
-                                        this.set_theme(AppThemeMode::Light, window, cx);
+                                        this.select_preset_theme("editorial-light", window, cx);
                                     });
                                 }),
                         )
@@ -1862,7 +1962,7 @@ impl Render for SettingsView {
                                 .label("Dark")
                                 .on_click(move |_, window, cx| {
                                     view_dark.update(cx, |this, cx| {
-                                        this.set_theme(AppThemeMode::Dark, window, cx);
+                                        this.select_preset_theme("charcoal-grey", window, cx);
                                     });
                                 }),
                         ),
@@ -1954,6 +2054,322 @@ impl Render for SettingsView {
                         }),
                 ))
                 .into_any_element(),
+
+            SettingsSection::Themes => {
+                let active_preset = cfg.effective_preset_id().to_string();
+                let active_custom = cfg.active_custom_theme.clone();
+                let accent_input = self.accent_input.clone();
+                let view_accent_apply = view.clone();
+                let view_accent_reset = view.clone();
+
+                v_flex()
+                    .gap_5()
+                    .py_3()
+                    .child(
+                        v_flex()
+                            .gap_2p5()
+                            .child(Label::new("Popular Presets").text_sm().font_semibold())
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap_2()
+                                    .children(THEME_PRESETS.iter().enumerate().map(|(ix, preset)| {
+                                        let is_selected = active_custom.is_none()
+                                            && active_preset == preset.id;
+                                        let id = preset.id;
+                                        let view_p = view.clone();
+                                        h_flex()
+                                            .id(("preset", ix))
+                                            .w(px(188.))
+                                            .px_3()
+                                            .py_2()
+                                            .gap_2p5()
+                                            .items_center()
+                                            .rounded_md()
+                                            .border_1()
+                                            .border_color(if is_selected {
+                                                theme.primary
+                                            } else {
+                                                theme.border
+                                            })
+                                            .bg(if is_selected {
+                                                theme.secondary
+                                            } else {
+                                                theme.background
+                                            })
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(theme.secondary.opacity(0.75)))
+                                            .on_click(move |_, window, cx| {
+                                                view_p.update(cx, |this, cx| {
+                                                    this.select_preset_theme(id, window, cx);
+                                                });
+                                            })
+                                            .child(
+                                                h_flex()
+                                                    .gap_0p5()
+                                                    .items_center()
+                                                    .child(
+                                                        div()
+                                                            .size(px(14.))
+                                                            .rounded_sm()
+                                                            .border_1()
+                                                            .border_color(theme.border)
+                                                            .bg(hex_color(preset.background)),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .size(px(14.))
+                                                            .rounded_sm()
+                                                            .bg(hex_color(preset.accent)),
+                                                    ),
+                                            )
+                                            .child(
+                                                Label::new(preset.name)
+                                                    .text_xs()
+                                                    .font_medium()
+                                                    .truncate(),
+                                            )
+                                    })),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .gap_2p5()
+                            .pt_3()
+                            .border_t_1()
+                            .border_color(theme.border)
+                            .child(Label::new("Custom Accent Colour").text_sm().font_semibold())
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .children(ACCENT_SWATCHES.iter().enumerate().map(|(ix, (_name, hex))| {
+                                        let hex_val = parse_hex_rgb(hex).unwrap_or(0x2563eb);
+                                        let is_selected = cfg
+                                            .custom_accent
+                                            .as_deref()
+                                            .is_some_and(|a| a.eq_ignore_ascii_case(hex));
+                                        let view_sw = view.clone();
+                                        let accent_input_sw = accent_input.clone();
+                                        let hex_owned = (*hex).to_string();
+                                        div()
+                                            .id(("swatch", ix))
+                                            .size(px(26.))
+                                            .rounded_full()
+                                            .bg(hex_color(hex_val))
+                                            .border_2()
+                                            .border_color(if is_selected {
+                                                theme.foreground
+                                            } else {
+                                                theme.border
+                                            })
+                                            .cursor_pointer()
+                                            .on_click(move |_, window, cx| {
+                                                accent_input_sw.update(cx, |s, cx| {
+                                                    s.set_value(&hex_owned, window, cx);
+                                                });
+                                                view_sw.update(cx, |this, cx| {
+                                                    this.set_custom_accent(
+                                                        Some(hex_owned.clone()),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                });
+                                            })
+                                    }))
+                                    .child(div().w(px(110.)).child(Input::new(&accent_input).small()))
+                                    .child(
+                                        Button::new("apply-accent")
+                                            .small()
+                                            .secondary()
+                                            .label("Apply")
+                                            .on_click(move |_, window, cx| {
+                                                let raw = accent_input.read(cx).value().to_string();
+                                                if parse_hex_rgb(&raw).is_some() {
+                                                    view_accent_apply.update(cx, |this, cx| {
+                                                        this.set_custom_accent(
+                                                            Some(raw),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    });
+                                                } else {
+                                                    window.push_notification(
+                                                        "Enter a valid #RRGGBB accent hex.",
+                                                        cx,
+                                                    );
+                                                }
+                                            }),
+                                    )
+                                    .when(cfg.custom_accent.is_some(), |this| {
+                                        this.child(
+                                            Button::new("reset-accent")
+                                                .small()
+                                                .ghost()
+                                                .label("Reset")
+                                                .on_click(move |_, window, cx| {
+                                                    view_accent_reset.update(cx, |this, cx| {
+                                                        this.set_custom_accent(None, window, cx);
+                                                    });
+                                                }),
+                                        )
+                                    }),
+                            ),
+                    )
+                    .when(!cfg.custom_themes.is_empty(), |this| {
+                        this.child(
+                            v_flex()
+                                .gap_2()
+                                .pt_3()
+                                .border_t_1()
+                                .border_color(theme.border)
+                                .child(Label::new("Your Custom Themes").text_sm().font_semibold())
+                                .child(h_flex().gap_2().flex_wrap().children(
+                                    cfg.custom_themes.iter().enumerate().map(|(ix, ct)| {
+                                        let is_selected = active_custom.as_deref()
+                                            == Some(ct.name.as_str());
+                                        let name = ct.name.clone();
+                                        let name_del = ct.name.clone();
+                                        let view_sel = view.clone();
+                                        let view_del = view.clone();
+                                        let bg_hex = parse_hex_rgb(&ct.background).unwrap_or(0x1e1e1e);
+                                        let ac_hex = parse_hex_rgb(&ct.accent).unwrap_or(0x60a5fa);
+
+                                        h_flex()
+                                            .id(("custom-theme", ix))
+                                            .px_2p5()
+                                            .py_1p5()
+                                            .gap_2()
+                                            .items_center()
+                                            .rounded_md()
+                                            .border_1()
+                                            .border_color(if is_selected {
+                                                theme.primary
+                                            } else {
+                                                theme.border
+                                            })
+                                            .bg(theme.secondary.opacity(0.6))
+                                            .cursor_pointer()
+                                            .on_click(move |_, window, cx| {
+                                                view_sel.update(cx, |this, cx| {
+                                                    this.select_custom_theme(&name, window, cx);
+                                                });
+                                            })
+                                            .child(
+                                                div()
+                                                    .size(px(12.))
+                                                    .rounded_sm()
+                                                    .bg(hex_color(bg_hex)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .size(px(12.))
+                                                    .rounded_sm()
+                                                    .bg(hex_color(ac_hex)),
+                                            )
+                                            .child(Label::new(ct.name.clone()).text_xs())
+                                            .child(
+                                                div()
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        |_, _, cx| cx.stop_propagation(),
+                                                    )
+                                                    .child(
+                                                        Button::new(("del-ct", ix))
+                                                            .ghost()
+                                                            .xsmall()
+                                                            .icon(
+                                                                Icon::new(IconName::Close)
+                                                                    .size(px(12.)),
+                                                            )
+                                                            .on_click(move |_, window, cx| {
+                                                                view_del.update(cx, |this, cx| {
+                                                                    this.config
+                                                                        .custom_themes
+                                                                        .retain(|c| c.name != name_del);
+                                                                    if this
+                                                                        .config
+                                                                        .active_custom_theme
+                                                                        .as_deref()
+                                                                        == Some(name_del.as_str())
+                                                                    {
+                                                                        this.config.active_custom_theme = None;
+                                                                        apply_config_theme(
+                                                                            &this.config,
+                                                                            None,
+                                                                            window,
+                                                                            cx,
+                                                                        );
+                                                                    }
+                                                                    let _ = this.config.save();
+                                                                    cx.notify();
+                                                                });
+                                                            }),
+                                                    ),
+                                            )
+                                    }),
+                                )),
+                        )
+                    })
+                    .child(
+                        v_flex()
+                            .gap_3()
+                            .pt_3()
+                            .border_t_1()
+                            .border_color(theme.border)
+                            .child(Label::new("Custom Theme Builder").text_sm().font_semibold())
+                            .child(
+                                h_flex()
+                                    .gap_3()
+                                    .items_center()
+                                    .child(div().flex_1().child(Input::new(&self.ct_name).small()))
+                                    .child(
+                                        h_flex()
+                                            .gap_2()
+                                            .items_center()
+                                            .child(Label::new("Dark Base").text_xs())
+                                            .child(
+                                                Switch::new("ct-is-dark")
+                                                    .checked(self.ct_is_dark)
+                                                    .on_change(cx.listener(
+                                                        |this, checked, _, cx| {
+                                                            this.ct_is_dark = *checked;
+                                                            cx.notify();
+                                                        },
+                                                    )),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap_2p5()
+                                    .child(color_field("Background", &self.ct_bg))
+                                    .child(color_field("Sidebar", &self.ct_sidebar))
+                                    .child(color_field("Surface", &self.ct_surface))
+                                    .child(color_field("Border", &self.ct_border))
+                                    .child(color_field("Text", &self.ct_fg))
+                                    .child(color_field("Muted Text", &self.ct_muted))
+                                    .child(color_field("Accent", &self.ct_accent)),
+                            )
+                            .child(
+                                h_flex().justify_end().child(
+                                    Button::new("save-custom-theme")
+                                        .small()
+                                        .primary()
+                                        .icon(Icon::new(IconName::Check).size(px(14.)))
+                                        .label("Save & Apply Theme")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.save_custom_theme(window, cx);
+                                        })),
+                                ),
+                            ),
+                    )
+                    .into_any_element()
+            }
 
             SettingsSection::VaultFiles => v_flex()
                 .child(
@@ -2227,8 +2643,15 @@ impl Render for SettingsView {
                                     .child(self.nav_item(
                                         "nav-appearance",
                                         SettingsSection::Appearance,
-                                        LucideIcon::Palette,
+                                        LucideIcon::SlidersHorizontal,
                                         "Appearance",
+                                        cx,
+                                    ))
+                                    .child(self.nav_item(
+                                        "nav-themes",
+                                        SettingsSection::Themes,
+                                        LucideIcon::Palette,
+                                        "Themes & Accent",
                                         cx,
                                     ))
                                     .child(self.nav_item(
@@ -2329,6 +2752,14 @@ impl Render for SettingsView {
                     ),
             )
     }
+}
+
+fn color_field(label: &str, state: &Entity<InputState>) -> impl IntoElement {
+    v_flex()
+        .w(px(138.))
+        .gap_1()
+        .child(Label::new(label.to_string()).text_xs())
+        .child(Input::new(state).small())
 }
 
 fn setting_row(

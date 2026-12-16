@@ -4,6 +4,7 @@ mod editor_tab;
 mod fs_util;
 mod session;
 mod stats;
+mod themes;
 mod vault;
 
 use app::{NotePadApp, register_keybindings};
