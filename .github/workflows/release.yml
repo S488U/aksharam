@@ -20,9 +20,10 @@ on:
   push:
     tags:
       - "v*"
-  release:
-    types:
-      - published
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -59,6 +60,8 @@ jobs:
             libxkbcommon-dev \
             libxkbcommon-x11-dev \
             libvulkan-dev \
+            file \
+            desktop-file-utils \
             zstd \
             libarchive-tools
 
