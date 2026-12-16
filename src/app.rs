@@ -136,6 +136,7 @@ pub struct NotePadApp {
     editing_header_tab: Option<String>,
     header_rename_input: Option<Entity<InputState>>,
     _header_rename_sub: Option<Subscription>,
+    _dialog_sub: Option<Subscription>,
     sidebar_anim_epoch: u64,
     persistence_epoch: u64,
     config_save_epoch: u64,
@@ -202,6 +203,7 @@ impl NotePadApp {
             editing_header_tab: None,
             header_rename_input: None,
             _header_rename_sub: None,
+            _dialog_sub: None,
             sidebar_anim_epoch: 0,
             persistence_epoch: 0,
             config_save_epoch: 0,
@@ -1249,26 +1251,19 @@ impl NotePadApp {
         self._header_rename_sub = None;
     }
 
-    fn commit_header_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab_id) = self.editing_header_tab.take() else {
-            return;
-        };
-        let Some(input) = self.header_rename_input.take() else {
-            self._header_rename_sub = None;
-            return;
-        };
-        self._header_rename_sub = None;
-
-        let new_name = input.read(cx).value().to_string();
-        let trimmed = new_name.trim().to_string();
+    fn apply_tab_rename(
+        &mut self,
+        tab_id: &str,
+        raw_name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let trimmed = raw_name.trim().to_string();
         if trimmed.is_empty() {
-            self.focus_active_editor(window, cx);
-            cx.notify();
-            return;
+            return false;
         }
-
         let Some(idx) = self.tabs.iter().position(|t| t.id == tab_id) else {
-            return;
+            return false;
         };
 
         if let Some(old_path) = self.tabs[idx].file_path.clone() {
@@ -1283,9 +1278,12 @@ impl NotePadApp {
                     self.status_hint = Some(format!("Renamed to {display}").into());
                     self.refresh_vault_tree();
                     self.persist_session_snapshot(cx);
+                    cx.notify();
+                    true
                 }
                 Err(err) => {
                     window.push_notification(format!("Rename failed: {err}"), cx);
+                    false
                 }
             }
         } else {
@@ -1298,40 +1296,135 @@ impl NotePadApp {
                                 format!("\"{clean}\" already exists in this folder"),
                                 cx,
                             );
-                        } else if let Err(err) = fs::create_dir_all(&dir)
+                            return false;
+                        }
+                        if let Err(err) = fs::create_dir_all(&dir)
                             .map_err(anyhow::Error::from)
                             .and_then(|()| {
                                 atomic_write(&target, self.tabs[idx].text_string(cx).as_bytes())
-                            }) {
+                            })
+                        {
                             window.push_notification(format!("Could not create note: {err}"), cx);
-                        } else {
-                            self.tabs[idx].file_path = Some(target);
-                            self.tabs[idx].pending_save_dir = None;
-                            self.tabs[idx].custom_title = None;
-                            self.tabs[idx].untitled_index = None;
-                            self.tabs[idx].mark_clean_on_disk();
-                            self.tabs[idx].persisted_draft_hash = None;
-                            let id = self.tabs[idx].id.clone();
-                            self.session_store.remove_draft(&id);
-                            self.expanded_dirs.insert(dir);
-                            self.status_hint = Some(format!("Created {clean}").into());
-                            self.refresh_vault_tree();
-                            self.persist_session_snapshot(cx);
+                            return false;
                         }
+                        self.tabs[idx].file_path = Some(target);
+                        self.tabs[idx].pending_save_dir = None;
+                        self.tabs[idx].custom_title = None;
+                        self.tabs[idx].untitled_index = None;
+                        self.tabs[idx].mark_clean_on_disk();
+                        self.tabs[idx].persisted_draft_hash = None;
+                        self.session_store.remove_draft(tab_id);
+                        self.expanded_dirs.insert(dir);
+                        self.status_hint = Some(format!("Created {clean}").into());
+                        self.refresh_vault_tree();
+                        self.persist_session_snapshot(cx);
                     } else {
                         self.tabs[idx].custom_title = Some(clean.clone());
                         self.status_hint = Some(format!("Named {clean}").into());
                         self.persist_session_snapshot(cx);
                     }
+                    cx.notify();
+                    true
                 }
                 Err(err) => {
                     window.push_notification(format!("Invalid name: {err}"), cx);
+                    false
                 }
             }
         }
+    }
 
+    fn commit_header_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab_id) = self.editing_header_tab.take() else {
+            return;
+        };
+        let Some(input) = self.header_rename_input.take() else {
+            self._header_rename_sub = None;
+            return;
+        };
+        self._header_rename_sub = None;
+
+        let new_name = input.read(cx).value().to_string();
+        self.apply_tab_rename(&tab_id, &new_name, window, cx);
         self.focus_active_editor(window, cx);
         cx.notify();
+    }
+
+    fn prompt_rename_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(index) else {
+            return;
+        };
+        let tab_id = tab.id.clone();
+        let current_title = tab.display_title();
+        let input = cx.new(|cx| {
+            let mut s = InputState::new(window, cx);
+            s.set_value(&current_title, window, cx);
+            s.select_all(window, cx);
+            s
+        });
+        let initial_focus = Cell::new(true);
+        let view = cx.entity().clone();
+
+        let sub_id = tab_id.clone();
+        let sub_input = input.clone();
+        self._dialog_sub = Some(cx.subscribe_in(
+            &input,
+            window,
+            move |this, _, ev: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = ev {
+                    let raw = sub_input.read(cx).value().to_string();
+                    if this.apply_tab_rename(&sub_id, &raw, window, cx) {
+                        this._dialog_sub = None;
+                        window.close_dialog(cx);
+                    }
+                }
+            },
+        ));
+
+        window.open_dialog(cx, move |dialog, window, cx| {
+            if initial_focus.replace(false) {
+                input.focus_handle(cx).focus(window, cx);
+            }
+            let input_ok = input.clone();
+            let view_ok = view.clone();
+            let id_ok = tab_id.clone();
+
+            dialog
+                .title("Rename Tab")
+                .w(px(380.))
+                .rounded(cx.theme().radius_lg)
+                .overflow_hidden()
+                .entrance(DialogEntrance::Fade)
+                .centered()
+                .child(Input::new(&input))
+                .footer(
+                    DialogFooter::new()
+                        .child(
+                            Button::new("cancel-tab-rn")
+                                .ghost()
+                                .cursor_pointer()
+                                .label("Cancel")
+                                .on_click(|_, window, cx| {
+                                    window.close_dialog(cx);
+                                }),
+                        )
+                        .child(
+                            Button::new("confirm-tab-rn")
+                                .primary()
+                                .cursor_pointer()
+                                .label("Rename")
+                                .on_click(move |_, window, cx| {
+                                    let raw = input_ok.read(cx).value().to_string();
+                                    let ok = view_ok.update(cx, |this, cx| {
+                                        this.apply_tab_rename(&id_ok, &raw, window, cx)
+                                    });
+                                    if ok {
+                                        window.close_dialog(cx);
+                                    }
+                                }),
+                        ),
+                )
+        });
     }
 
     // --- Vault Actions ---
@@ -4139,6 +4232,7 @@ impl Render for NotePadApp {
                                                     }),
                                             )
                                             .context_menu(move |ix, menu, _, cx| {
+                                                let view_rename = view_ctx.clone();
                                                 let view_close = view_ctx.clone();
                                                 let view_close_others = view_ctx.clone();
                                                 let view_save = view_ctx.clone();
@@ -4148,7 +4242,14 @@ impl Render for NotePadApp {
                                                     .get(ix)
                                                     .and_then(|t| t.file_path.clone());
 
-                                                menu.item(PopupMenuItem::new("Save").on_click(
+                                                menu.item(PopupMenuItem::new("Rename").on_click(
+                                                    move |_, window, cx| {
+                                                        view_rename.update(cx, |this, cx| {
+                                                            this.prompt_rename_tab(ix, window, cx);
+                                                        });
+                                                    },
+                                                ))
+                                                .item(PopupMenuItem::new("Save").on_click(
                                                     move |_, window, cx| {
                                                         view_save.update(cx, |this, cx| {
                                                             this.save_tab(
