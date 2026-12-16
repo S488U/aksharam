@@ -113,6 +113,14 @@ pub struct NotePadApp {
     cached_mono_font: SharedString,
     file_dialog_open: bool,
     status_hint: Option<SharedString>,
+    // Custom compact Find & Replace state
+    search_open: bool,
+    replace_open: bool,
+    search_case_sensitive: bool,
+    search_whole_word: bool,
+    search_input: Entity<InputState>,
+    replace_input: Entity<InputState>,
+    _search_subs: Vec<Subscription>,
 }
 
 impl NotePadApp {
@@ -122,6 +130,33 @@ impl NotePadApp {
         apply_config_theme(&config, Some(cached_mono_font.clone()), window, cx);
         apply_animations_preference(config.animations_enabled, cx);
         apply_keybindings(&config.shortcuts, cx, action_for_shortcut);
+
+        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Find..."));
+        let replace_input = cx.new(|cx| InputState::new(window, cx).placeholder("Replace..."));
+        let search_sub = cx.subscribe_in(&search_input, window, |this, _, ev: &InputEvent, _, cx| {
+            match ev {
+                InputEvent::Change => {
+                    this.sync_search_to_active_tab(cx);
+                }
+                InputEvent::PressEnter { secondary, shift } => {
+                    if *secondary || *shift {
+                        this.find_previous(cx);
+                    } else {
+                        this.find_next(cx);
+                    }
+                }
+                _ => {}
+            }
+        });
+        let replace_sub = cx.subscribe_in(
+            &replace_input,
+            window,
+            |this, _, ev: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = ev {
+                    this.replace_current(window, cx);
+                }
+            },
+        );
 
         let session_store = SessionStore::default_store();
         let mut app = Self {
@@ -144,6 +179,13 @@ impl NotePadApp {
             cached_mono_font,
             file_dialog_open: false,
             status_hint: None,
+            search_open: false,
+            replace_open: false,
+            search_case_sensitive: false,
+            search_whole_word: false,
+            search_input,
+            replace_input,
+            _search_subs: vec![search_sub, replace_sub],
         };
 
         if app.config.restore_session {
@@ -213,7 +255,7 @@ impl NotePadApp {
         let show_indent_guides = self.config.show_indent_guides;
         let editor = cx.new(|cx| {
             let mut state = EditorState::new(window, cx)
-                .searchable(true)
+                .searchable(false)
                 .soft_wrap(word_wrap)
                 .line_number(show_line_numbers)
                 .indent_guides(show_indent_guides)
@@ -490,12 +532,309 @@ impl NotePadApp {
 
     fn switch_to_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index < self.tabs.len() {
+            if let Some(prev) = self.tabs.get(self.active_tab) {
+                prev.editor.update(cx, |editor, cx| editor.close_search(cx));
+            }
             self.active_tab = index;
             self.cancel_header_rename();
+            if self.search_open {
+                self.sync_search_to_active_tab(cx);
+            }
             self.persist_session_snapshot(cx);
             self.focus_active_editor(window, cx);
             cx.notify();
         }
+    }
+
+    // --- Compact Floating Find & Replace ---
+
+    fn open_find_bar(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_open = true;
+        if replace {
+            self.replace_open = true;
+        }
+        if let Some(tab) = self.active_tab() {
+            let selected = tab.editor.read(cx).selected_text().to_string();
+            if !selected.is_empty() && !selected.contains('\n') {
+                self.search_input.update(cx, |s, cx| {
+                    s.set_value(&selected, window, cx);
+                });
+            }
+        }
+        self.sync_search_to_active_tab(cx);
+        self.search_input.update(cx, |s, cx| {
+            s.focus(window, cx);
+            s.select_all(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn close_find_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.search_open {
+            return;
+        }
+        self.search_open = false;
+        for tab in &self.tabs {
+            tab.editor.update(cx, |editor, cx| editor.close_search(cx));
+        }
+        self.focus_active_editor(window, cx);
+        cx.notify();
+    }
+
+    fn sync_search_to_active_tab(&mut self, cx: &mut Context<Self>) {
+        let query = self.search_input.read(cx).value().to_string();
+        let case_insensitive = !self.search_case_sensitive;
+        let whole_word = self.search_whole_word;
+        if let Some(tab) = self.active_tab() {
+            tab.editor.update(cx, |editor, cx| {
+                if query.is_empty() {
+                    editor.close_search(cx);
+                } else {
+                    editor.set_search_query(query, case_insensitive, cx);
+                    editor.set_search_whole_word(whole_word, cx);
+                }
+            });
+        }
+        cx.notify();
+    }
+
+    fn find_next(&mut self, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active_tab() {
+            tab.editor.update(cx, |editor, cx| {
+                editor.next_search_match(cx);
+            });
+        }
+        cx.notify();
+    }
+
+    fn find_previous(&mut self, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active_tab() {
+            tab.editor.update(cx, |editor, cx| {
+                editor.previous_search_match(cx);
+            });
+        }
+        cx.notify();
+    }
+
+    fn replace_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let replacement = self.replace_input.read(cx).value().to_string();
+        if let Some(tab) = self.active_tab() {
+            let replaced = tab.editor.update(cx, |editor, cx| {
+                editor.replace_current_search_match(&replacement, window, cx)
+            });
+            if replaced {
+                self.status_hint = Some("Replaced match".into());
+            }
+        }
+        cx.notify();
+    }
+
+    fn replace_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let replacement = self.replace_input.read(cx).value().to_string();
+        if let Some(tab) = self.active_tab() {
+            let count = tab.editor.update(cx, |editor, cx| {
+                editor.replace_all_search_matches(&replacement, window, cx)
+            });
+            self.status_hint = Some(if count == 1 {
+                "Replaced 1 match".into()
+            } else {
+                format!("Replaced {count} matches").into()
+            });
+        }
+        cx.notify();
+    }
+
+    fn search_match_counts(&self, cx: &App) -> (usize, usize) {
+        let Some(tab) = self.active_tab() else {
+            return (0, 0);
+        };
+        let editor = tab.editor.read(cx);
+        let session = editor.search_session();
+        let total = session.matcher.matched_ranges().len();
+        if total == 0 {
+            (0, 0)
+        } else {
+            (session.matcher.current_match_index() + 1, total)
+        }
+    }
+
+    fn render_find_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let query_empty = self.search_input.read(cx).value().is_empty();
+        let (current_match, total_matches) = self.search_match_counts(cx);
+        let match_label = if query_empty {
+            String::new()
+        } else if total_matches == 0 {
+            "0/0".to_string()
+        } else {
+            format!("{current_match}/{total_matches}")
+        };
+
+        v_flex()
+            .id("floating-find-bar")
+            .occlude()
+            .absolute()
+            .top_3()
+            .right_4()
+            .w(px(404.))
+            .p_2()
+            .gap_1p5()
+            .rounded(theme.radius_lg)
+            .bg(theme.tab_bar)
+            .border_1()
+            .border_color(theme.border)
+            .shadow_md()
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    this.close_find_bar(window, cx);
+                }
+            }))
+            .child(
+                h_flex()
+                    .gap_1()
+                    .items_center()
+                    .child(
+                        Button::new("find-toggle-replace")
+                            .ghost()
+                            .xsmall()
+                            .cursor_pointer()
+                            .icon(
+                                Icon::new(if self.replace_open {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronRight
+                                })
+                                .size(px(14.)),
+                            )
+                            .tooltip("Toggle Replace")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.replace_open = !this.replace_open;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.search_input).small()),
+                    )
+                    .when(!match_label.is_empty(), |this| {
+                        this.child(
+                            div()
+                                .min_w(px(36.))
+                                .px_1()
+                                .text_xs()
+                                .text_center()
+                                .text_color(if total_matches == 0 {
+                                    theme.muted_foreground
+                                } else {
+                                    theme.foreground
+                                })
+                                .child(match_label),
+                        )
+                    })
+                    .child(
+                        Button::new("find-case")
+                            .xsmall()
+                            .cursor_pointer()
+                            .with_variant(if self.search_case_sensitive {
+                                gpui_kit::component::button::ButtonVariant::Primary
+                            } else {
+                                gpui_kit::component::button::ButtonVariant::Ghost
+                            })
+                            .label("Aa")
+                            .tooltip("Match Case")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.search_case_sensitive = !this.search_case_sensitive;
+                                this.sync_search_to_active_tab(cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("find-word")
+                            .xsmall()
+                            .cursor_pointer()
+                            .with_variant(if self.search_whole_word {
+                                gpui_kit::component::button::ButtonVariant::Primary
+                            } else {
+                                gpui_kit::component::button::ButtonVariant::Ghost
+                            })
+                            .label("ab")
+                            .tooltip("Match Whole Word")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.search_whole_word = !this.search_whole_word;
+                                this.sync_search_to_active_tab(cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("find-prev")
+                            .ghost()
+                            .xsmall()
+                            .cursor_pointer()
+                            .icon(Icon::new(IconName::ChevronUp).size(px(14.)))
+                            .tooltip("Previous Match (Shift+Enter)")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.find_previous(cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("find-next")
+                            .ghost()
+                            .xsmall()
+                            .cursor_pointer()
+                            .icon(Icon::new(IconName::ChevronDown).size(px(14.)))
+                            .tooltip("Next Match (Enter)")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.find_next(cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("find-close")
+                            .ghost()
+                            .xsmall()
+                            .cursor_pointer()
+                            .icon(Icon::new(IconName::Close).size(px(14.)))
+                            .tooltip("Close (Esc)")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.close_find_bar(window, cx);
+                            })),
+                    ),
+            )
+            .when(self.replace_open, |this| {
+                this.child(
+                    h_flex()
+                        .gap_1()
+                        .items_center()
+                        .child(div().w(px(22.)).flex_shrink_0())
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(Input::new(&self.replace_input).small()),
+                        )
+                        .child(
+                            Button::new("find-replace-one")
+                                .secondary()
+                                .xsmall()
+                                .cursor_pointer()
+                                .label("Replace")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.replace_current(window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("find-replace-all")
+                                .secondary()
+                                .xsmall()
+                                .cursor_pointer()
+                                .label("All")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.replace_all(window, cx);
+                                })),
+                        ),
+                )
+            })
+            .into_any_element()
     }
 
     fn open_files_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3176,6 +3515,11 @@ impl Render for NotePadApp {
         } else {
             None
         };
+        let find_bar_el = if self.search_open {
+            Some(self.render_find_bar(cx))
+        } else {
+            None
+        };
         let theme = cx.theme();
         let active_tab = self.active_tab();
         let stats = active_tab.map(|t| t.stats).unwrap_or_default();
@@ -3242,19 +3586,11 @@ impl Render for NotePadApp {
                     this.switch_to_tab(prev, window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &FindInTab, _, cx| {
-                if let Some(tab) = this.active_tab() {
-                    tab.editor.update(cx, |editor, cx| {
-                        editor.open_search(false, cx);
-                    });
-                }
+            .on_action(cx.listener(|this, _: &FindInTab, window, cx| {
+                this.open_find_bar(false, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ReplaceInTab, _, cx| {
-                if let Some(tab) = this.active_tab() {
-                    tab.editor.update(cx, |editor, cx| {
-                        editor.open_search(true, cx);
-                    });
-                }
+            .on_action(cx.listener(|this, _: &ReplaceInTab, window, cx| {
+                this.open_find_bar(true, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
                 this.toggle_sidebar(cx);
@@ -3507,12 +3843,8 @@ impl Render for NotePadApp {
                                             .ghost()
                                             .icon(Icon::new(IconName::Search).size(px(17.)))
                                             .tooltip("Find & Replace (Ctrl+H)")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                if let Some(tab) = this.active_tab() {
-                                                    tab.editor.update(cx, |editor, cx| {
-                                                        editor.open_search(true, cx);
-                                                    });
-                                                }
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.open_find_bar(true, window, cx);
                                             })),
                                     )
                                     .child(
@@ -3733,6 +4065,7 @@ impl Render for NotePadApp {
                                             )
                                         },
                                     )
+                                    .when_some(find_bar_el, |this, bar| this.child(bar))
                                     .when(self.config.show_status_bar_path, |this| {
                                         this.child(
                                             h_flex()
