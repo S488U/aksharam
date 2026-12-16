@@ -2629,13 +2629,15 @@ impl SettingsView {
             .child(
                 div()
                     .size(px(16.))
+                    .relative()
+                    .top(px(1.5))
                     .flex()
                     .items_center()
                     .justify_center()
                     .flex_shrink_0()
                     .child(
                         Icon::from(icon)
-                            .size(px(15.))
+                            .size(px(14.))
                             .text_color(if active {
                                 theme.foreground
                             } else {
