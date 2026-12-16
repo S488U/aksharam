@@ -2326,9 +2326,11 @@ impl SettingsView {
 
         h_flex()
             .id(id)
+            .relative()
             .w_full()
             .h(px(34.))
-            .px_2p5()
+            .pl_3()
+            .pr_2p5()
             .gap_2p5()
             .items_center()
             .rounded_md()
@@ -2347,27 +2349,43 @@ impl SettingsView {
                 this.recording_shortcut = None;
                 cx.notify();
             }))
+            .when(active, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px(9.))
+                        .w(px(3.))
+                        .h(px(16.))
+                        .rounded_full()
+                        .bg(theme.primary),
+                )
+            })
             .child(
                 div()
-                    .w(px(3.))
-                    .h(px(16.))
-                    .rounded_full()
-                    .bg(if active {
-                        theme.primary
-                    } else {
-                        theme.transparent
-                    }),
+                    .size(px(16.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .flex_shrink_0()
+                    .child(
+                        Icon::from(icon)
+                            .size(px(15.))
+                            .text_color(if active {
+                                theme.foreground
+                            } else {
+                                theme.muted_foreground
+                            }),
+                    ),
             )
             .child(
-                Icon::from(icon)
-                    .size(px(15.))
-                    .text_color(if active {
-                        theme.foreground
-                    } else {
-                        theme.muted_foreground
-                    }),
+                div()
+                    .flex()
+                    .items_center()
+                    .text_sm()
+                    .line_height(relative(1.0))
+                    .child(label),
             )
-            .child(Label::new(label).text_sm())
     }
 
     fn save_custom_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3431,7 +3449,7 @@ impl Render for SettingsView {
                                 Label::new("Settings")
                                     .text_base()
                                     .font_semibold()
-                                    .px_1p5()
+                                    .px_3()
                                     .text_color(theme.foreground),
                             )
                             .child(
@@ -3439,7 +3457,7 @@ impl Render for SettingsView {
                                     .gap_1()
                                     .child(
                                         div()
-                                            .px_2p5()
+                                            .px_3()
                                             .pb_1()
                                             .text_xs()
                                             .font_medium()
@@ -3824,39 +3842,23 @@ impl Render for NotePadApp {
                                     .on_click(|_, _, cx| {
                                         cx.stop_propagation();
                                     })
-                                    .child({
-                                        let icon_color = theme.foreground.opacity(0.8);
+                                    .child(
                                         Button::new("tb-sidebar")
                                             .ghost()
                                             .cursor_pointer()
+                                            .icon(
+                                                Icon::new(if sidebar_open {
+                                                    IconName::PanelLeftClose
+                                                } else {
+                                                    IconName::PanelLeft
+                                                })
+                                                .size(px(18.)),
+                                            )
                                             .tooltip("Toggle Vault Sidebar (Ctrl+B)")
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.toggle_sidebar(cx);
-                                            }))
-                                            .child(
-                                                h_flex()
-                                                    .w(px(17.))
-                                                    .h(px(14.))
-                                                    .p(px(2.))
-                                                    .rounded(px(3.5))
-                                                    .border(px(1.5))
-                                                    .border_color(icon_color)
-                                                    .items_center()
-                                                    .child(
-                                                        div()
-                                                            .w(px(4.5))
-                                                            .h_full()
-                                                            .rounded(px(1.5))
-                                                            .when(sidebar_open, |this| {
-                                                                this.bg(icon_color)
-                                                            })
-                                                            .when(!sidebar_open, |this| {
-                                                                this.border_1()
-                                                                    .border_color(icon_color.opacity(0.65))
-                                                            }),
-                                                    ),
-                                            )
-                                    })
+                                            })),
+                                    )
                                     .child(
                                         Button::new("tb-open")
                                             .ghost()
