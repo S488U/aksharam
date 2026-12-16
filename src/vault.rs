@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, bail};
-use std::collections::HashSet;
+use notify::{EventKind, RecursiveMode, Watcher, event::ModifyKind};
+use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -10,10 +11,23 @@ pub struct VaultEntry {
     pub is_dir: bool,
     pub depth: usize,
     pub expanded: bool,
+    pub parent_hint: Option<String>,
 }
 
-const MAX_SCAN_DEPTH: usize = 6;
-const MAX_VAULT_ENTRIES: usize = 500;
+const MAX_SCAN_DEPTH: usize = 8;
+const MAX_VAULT_ENTRIES: usize = 10_000;
+const MAX_SEARCH_VISITS: usize = 25_000;
+
+fn should_skip_name(name: &str) -> bool {
+    name.starts_with('.') || matches!(name, "node_modules" | "target" | "__pycache__")
+}
+
+fn entry_kind(entry: &fs::DirEntry, path: &Path) -> (bool, bool) {
+    match entry.file_type() {
+        Ok(ft) if !ft.is_symlink() => (ft.is_dir(), ft.is_file()),
+        _ => (path.is_dir(), path.is_file()),
+    }
+}
 
 /// Scans `root` into a flat, depth-annotated tree list respecting `expanded_dirs`.
 /// Directories sort before files, alphabetically case-insensitive. Hidden entries are skipped.
@@ -47,12 +61,13 @@ fn scan_dir_recursive(
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if name.starts_with('.') {
+        if should_skip_name(name) {
             continue;
         }
-        if path.is_dir() {
+        let (is_dir, is_file) = entry_kind(&entry, &path);
+        if is_dir {
             dirs.push((name.to_string(), path));
-        } else if path.is_file() && is_likely_text_file(&path) {
+        } else if is_file && is_likely_text_file(&path) {
             files.push((name.to_string(), path));
         }
     }
@@ -71,6 +86,7 @@ fn scan_dir_recursive(
             is_dir: true,
             depth,
             expanded,
+            parent_hint: None,
         });
         if expanded {
             scan_dir_recursive(&path, depth + 1, expanded_dirs, out);
@@ -87,7 +103,159 @@ fn scan_dir_recursive(
             is_dir: false,
             depth,
             expanded: false,
+            parent_hint: None,
         });
+    }
+}
+
+/// Searches folders and text files under `root` matching `query` case-insensitively.
+pub fn search_vault_entries(root: &Path, query: &str, max_results: usize) -> Vec<VaultEntry> {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() || !root.is_dir() {
+        return Vec::new();
+    }
+
+    let mut matches = Vec::new();
+    let mut queue: VecDeque<(PathBuf, usize)> = VecDeque::new();
+    queue.push_back((root.to_path_buf(), 0));
+    let mut visited = 0usize;
+
+    while let Some((dir, depth)) = queue.pop_front() {
+        if depth >= MAX_SCAN_DEPTH || visited >= MAX_SEARCH_VISITS {
+            break;
+        }
+        let Ok(read_dir) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in read_dir.flatten() {
+            visited += 1;
+            let path = entry.path();
+            let Some(name_str) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if should_skip_name(name_str) {
+                continue;
+            }
+            let name = name_str.to_string();
+            let (is_dir, is_file) = entry_kind(&entry, &path);
+            let rel_parent = path
+                .parent()
+                .and_then(|p| p.strip_prefix(root).ok())
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .filter(|s| !s.is_empty());
+
+            if is_dir {
+                if name.to_ascii_lowercase().contains(&q) {
+                    matches.push(VaultEntry {
+                        path: path.clone(),
+                        name,
+                        is_dir: true,
+                        depth: 0,
+                        expanded: false,
+                        parent_hint: rel_parent,
+                    });
+                }
+                if depth + 1 < MAX_SCAN_DEPTH {
+                    queue.push_back((path, depth + 1));
+                }
+            } else if is_file && is_likely_text_file(&path) && name.to_ascii_lowercase().contains(&q) {
+                matches.push(VaultEntry {
+                    path,
+                    name,
+                    is_dir: false,
+                    depth: 0,
+                    expanded: false,
+                    parent_hint: rel_parent,
+                });
+            }
+
+            if visited >= MAX_SEARCH_VISITS {
+                break;
+            }
+        }
+    }
+
+    matches.sort_by(|a, b| {
+        let a_lower = a.name.to_ascii_lowercase();
+        let b_lower = b.name.to_ascii_lowercase();
+        let a_prefix = a_lower.starts_with(&q);
+        let b_prefix = b_lower.starts_with(&q);
+        b_prefix
+            .cmp(&a_prefix)
+            .then_with(|| b.is_dir.cmp(&a.is_dir))
+            .then_with(|| a_lower.cmp(&b_lower))
+    });
+    matches.truncate(max_results);
+    matches
+}
+
+/// Non-recursive watcher tracking the active vault root and expanded subdirectories.
+pub struct VaultWatcher {
+    watcher: notify::RecommendedWatcher,
+    watched: HashSet<PathBuf>,
+}
+
+impl VaultWatcher {
+    pub fn new(on_change: async_channel::Sender<()>) -> Result<Self> {
+        let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+            let Ok(event) = res else {
+                return;
+            };
+            let relevant_kind = matches!(
+                event.kind,
+                EventKind::Create(_)
+                    | EventKind::Remove(_)
+                    | EventKind::Modify(ModifyKind::Name(_))
+                    | EventKind::Modify(ModifyKind::Any)
+                    | EventKind::Any
+            );
+            if !relevant_kind {
+                return;
+            }
+            let all_hidden = !event.paths.is_empty()
+                && event.paths.iter().all(|p| {
+                    p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with('.'))
+                });
+            if !all_hidden {
+                let _ = on_change.try_send(());
+            }
+        })?;
+        Ok(Self {
+            watcher,
+            watched: HashSet::new(),
+        })
+    }
+
+    pub fn sync_dirs(&mut self, root: &Path, expanded: &HashSet<PathBuf>) {
+        let mut desired = HashSet::new();
+        if root.is_dir() {
+            desired.insert(root.to_path_buf());
+        }
+        for dir in expanded {
+            if dir.starts_with(root) && dir.is_dir() {
+                desired.insert(dir.clone());
+            }
+        }
+
+        let to_remove: Vec<PathBuf> = self
+            .watched
+            .difference(&desired)
+            .cloned()
+            .collect();
+        for dir in to_remove {
+            let _ = self.watcher.unwatch(&dir);
+            self.watched.remove(&dir);
+        }
+
+        for dir in desired {
+            if !self.watched.contains(&dir)
+                && self.watcher.watch(&dir, RecursiveMode::NonRecursive).is_ok()
+            {
+                self.watched.insert(dir);
+            }
+        }
     }
 }
 
@@ -339,6 +507,34 @@ mod tests {
         let dup = folder_b.join("note.txt");
         fs::write(&dup, "other").unwrap();
         assert!(move_entry(&dup, &folder_a).is_err());
+
+        // Moving back out to parent root succeeds.
+        let moved_out = move_entry(&moved, &root).unwrap();
+        assert_eq!(moved_out, file);
+        assert!(file.exists() && !moved.exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn search_vault_entries_finds_nested_files_and_folders() {
+        let root = temp_dir("search");
+        let work = root.join("WorkNotes");
+        let ignored = root.join("node_modules");
+        fs::create_dir_all(&work).unwrap();
+        fs::create_dir_all(&ignored).unwrap();
+        fs::write(work.join("demo_plan.md"), "plan").unwrap();
+        fs::write(ignored.join("demo_skip.txt"), "skip").unwrap();
+        fs::write(root.join("daily.txt"), "daily").unwrap();
+
+        let results = search_vault_entries(&root, "demo", 50);
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].name, "demo_plan.md");
+        assert_eq!(results[0].parent_hint.as_deref(), Some("WorkNotes"));
+
+        let dir_results = search_vault_entries(&root, "work", 50);
+        assert_eq!(dir_results.len(), 1);
+        assert!(dir_results[0].is_dir);
 
         let _ = fs::remove_dir_all(&root);
     }

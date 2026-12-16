@@ -4200,8 +4200,10 @@ name = "notepad"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-channel",
  "directories",
  "gpui-kit",
+ "notify",
  "ropey",
  "serde",
  "serde_json",
