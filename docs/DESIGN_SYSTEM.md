@@ -40,21 +40,21 @@ Implemented in [src/themes.rs](file:///home/sabbu/Projects/NotePad/src/themes.rs
 
 ### Unified Header (`TitleBar`, `46 px`)
 - **Client-Side Decorations**: `WindowDecorations::Client` integrates Linux window controls directly into the header bar (`F11` toggles fullscreen via `window.toggle_fullscreen()`).
-- **Sidebar Toggle Icon**: Custom split-frame indicator icon matching active (`filled`) vs collapsed (`outlined`) sidebar state, with `.cursor_pointer()` across all interactive buttons and tabs.
+- **Sidebar Toggle Icon**: Lucide `PanelLeftClose` / `PanelLeft` icon matching the rest of the toolbar icon set, with `.cursor_pointer()` across all interactive buttons, switches, and tabs.
 - **Event Isolation**: Left and right toolbar groups (`#tb-left-group`, `#tb-right-group`) stop click/mouse-down propagation so rapid double-clicks on buttons never bubble to `#title-bar`'s double-click maximize handler.
 - **Inline Editable Filename**: Clicking the active filename opens a borderless `Input` (`appearance(false)`, `bordered(false)`, `focus_bordered(false)`) with a subtle bottom accent line. `Enter` or blur commits, `Escape` cancels.
 
 ### Vault Sidebar (`248 px`, collapsible via `Ctrl+B`)
-- Smoothly shrinks/expands width (`248 px <-> 0 px`, `180 ms` `ease_out_cubic`) alongside opacity inside an `overflow_hidden()` clipper so inner items never reflow awkwardly.
-- Displays the active Vault folder tree (expandable directories, New Note, New Folder, Refresh, right-click context menus). Creating a Vault note opens a deferred draft tab (`pending_save_dir`) without writing empty files on disk until content is entered or the note is renamed.
+- Fluidly shrinks/expands width (`248 px <-> 0 px`, `220 ms` `ease_in_out_cubic`) alongside opacity inside an `overflow_hidden()` clipper so inner items never reflow awkwardly.
+- Displays the active Vault folder tree (expandable directories, New Note, New Folder, Refresh, right-click context menus, and **drag-and-drop file/folder moving** into any folder or onto the Vault root header via `move_entry`). Creating a Vault note opens a deferred draft tab (`pending_save_dir`) without writing empty files on disk until content is entered or the note is renamed.
 - Scrollable area includes `pb_16` bottom clearance beneath a `28 px` vertical gradient fade (`transparent -> theme.sidebar`) above the pinned `Settings` row.
 
 ### Tab Bar (`TabVariant::Folder`)
-- Seamless Chrome-style folder tabs (`tab_active == background`) with `.menu(false)` (no overflow down-arrow), **Middle-Click** to close, inline `×` close button, dirty dot, and double-click on empty tab-strip space to maximize/restore.
+- Seamless Chrome-style folder tabs (`tab_active == background`) with `.menu(false)` (no overflow down-arrow), **drag-and-drop tab reordering** (`DraggedTab`), **Middle-Click** to close, inline `×` close button, **Right-Click → Rename** (for both focused and unfocused tabs), dirty dot, and double-click on empty tab-strip space to maximize/restore.
 
 ### Editor Canvas, Scrollbars & Floating Find/Replace
-- Full-bleed edge-to-edge `Editor::new(&editor).large()` (`0 px` outer wrapper padding) so vertical and horizontal scrollbars sit flush against the pane edges, with snappy `gpui_base::Theme` scrollbar fade (`650 ms` idle + `220 ms` exit).
-- **Compact Floating Find & Replace Bar**: Custom top-right floating card (`#floating-find-bar`, `404 px` wide) driven by `EditorState`'s headless search APIs (`set_search_query`, `next_search_match`, `previous_search_match`, `replace_current_search_match`, `replace_all_search_matches`) with live `N/M` count, `Aa` case toggle, `ab` whole-word toggle, prev/next arrows, and collapsible Replace row (`Enter`/`Shift+Enter`/`Escape`).
+- Full-bleed edge-to-edge `BaseEditor` (`0 px` outer wrapper padding) so vertical and horizontal scrollbars sit flush against the pane edges, paired with generous internal `editor_paddings` (`32 px` horizontal, `20 px` top, `40 px` bottom when **Editor Margins** is enabled — ON by default and toggleable in Settings) and snappy `gpui_base::Theme` scrollbar fade (`650 ms` idle + `220 ms` exit).
+- **Compact Floating Find & Replace Bar**: Custom top-right floating card (`#floating-find-bar`, `404 px` wide, `160 ms` `ease_out_cubic` fade-in) driven by `EditorState`'s headless search APIs (`set_search_query`, `next_search_match`, `previous_search_match`, `replace_current_search_match`, `replace_all_search_matches`) with live `N/M` count, `Aa` case toggle, `ab` whole-word toggle, prev/next arrows, and collapsible Replace row (`Enter`/`Shift+Enter`/`Escape`).
 - **Bottom-Right Floating Pill**: Anchored at the bottom-right corner of the editor pane (`rounded_tl(8 px)`, hairline top/left border) showing word count, char count, `Ln X, Col Y`, and auto-save status icon.
 - **Optional File Path Pill**: Disabled by default (`show_status_bar_path = false`); toggleable in **Settings → Saving & Status**.
 
