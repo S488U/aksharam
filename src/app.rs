@@ -26,8 +26,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     Action, Animation, AnimationExt as _, AnyElement, App, AppContext as _, ClipboardItem, Context,
-    Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement as _, PathPromptOptions, Render, ScrollHandle, SharedString,
+    Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
+    ParentElement as _, PathPromptOptions, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled, Subscription, WeakEntity, Window, actions, div,
     linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px,
 };
@@ -102,27 +102,26 @@ pub struct NotePadApp {
     config: AppConfig,
     session_store: SessionStore,
     tab_scroll_handle: ScrollHandle,
-    /// Vault tree entries and expanded folder state.
     vault_entries: Vec<VaultEntry>,
     expanded_dirs: HashSet<PathBuf>,
-    /// Inline filename editor state in the top header bar.
     editing_header_tab: Option<String>,
     header_rename_input: Option<Entity<InputState>>,
     _header_rename_sub: Option<Subscription>,
-    /// Incremented to replay smooth sidebar reveal animation when toggled open.
     sidebar_anim_epoch: u64,
-    /// Monotonic counter used to debounce auto-save and session snapshots so
-    /// typing does not thrash the user's SSD.
     persistence_epoch: u64,
-    status_hint: Option<SharedString>,
+    config_save_epoch: u64,
+    cached_mono_font: SharedString,
     file_dialog_open: bool,
+    status_hint: Option<SharedString>,
 }
 
 impl NotePadApp {
     pub fn new(cli_paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let config = AppConfig::load();
-        apply_config_theme(&config, None, window, cx);
+        let cached_mono_font = cx.theme().mono_font_family.clone();
+        apply_config_theme(&config, Some(cached_mono_font.clone()), window, cx);
         apply_animations_preference(config.animations_enabled, cx);
+        apply_keybindings(&config.shortcuts, cx, action_for_shortcut);
 
         let session_store = SessionStore::default_store();
         let mut app = Self {
@@ -141,8 +140,10 @@ impl NotePadApp {
             _header_rename_sub: None,
             sidebar_anim_epoch: 0,
             persistence_epoch: 0,
-            status_hint: None,
+            config_save_epoch: 0,
+            cached_mono_font,
             file_dialog_open: false,
+            status_hint: None,
         };
 
         if app.config.restore_session {
@@ -161,7 +162,6 @@ impl NotePadApp {
 
         app.refresh_vault_tree();
 
-        // Flush session cleanly when the window is closed via OS controls / Alt+F4.
         let view_weak = cx.entity().downgrade();
         window.on_window_should_close(cx, move |_window, cx| {
             let _ = view_weak.update(cx, |this, cx| {
@@ -287,6 +287,28 @@ impl NotePadApp {
             self.schedule_debounced_persistence(cx);
             cx.notify();
         }
+    }
+
+    fn schedule_config_save(&mut self, cx: &mut Context<Self>) {
+        self.config_save_epoch = self.config_save_epoch.wrapping_add(1);
+        let epoch = self.config_save_epoch;
+        let snapshot = self.config.clone();
+        cx.spawn(async move |this: WeakEntity<Self>, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(350))
+                .await;
+            let should_write = this
+                .read_with(cx, |this, _| this.config_save_epoch == epoch)
+                .unwrap_or(false);
+            if should_write {
+                cx.background_executor()
+                    .spawn(async move {
+                        let _ = snapshot.save();
+                    })
+                    .await;
+            }
+        })
+        .detach();
     }
 
     fn schedule_debounced_persistence(&mut self, cx: &mut Context<Self>) {
@@ -527,7 +549,7 @@ impl NotePadApp {
                 }
                 self.create_new_tab(None, Some(path.clone()), None, &content, false, window, cx);
                 if self.config.record_saved_file_dir(&path) {
-                    let _ = self.config.save();
+                    self.schedule_config_save(cx);
                 }
                 self.refresh_vault_tree();
                 self.persist_session_snapshot(cx);
@@ -589,11 +611,12 @@ impl NotePadApp {
             let result = rx.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.file_dialog_open = false;
-                if let Ok(Ok(Some(chosen_path))) = result {
-                    if this.write_tab_to_path(&tab_id, chosen_path, window, cx) && close_after {
-                        if let Some(ix) = this.tabs.iter().position(|t| t.id == tab_id) {
-                            this.force_close_tab(ix, window, cx);
-                        }
+                if let Ok(Ok(Some(chosen_path))) = result
+                    && this.write_tab_to_path(&tab_id, chosen_path, window, cx)
+                    && close_after
+                {
+                    if let Some(ix) = this.tabs.iter().position(|t| t.id == tab_id) {
+                        this.force_close_tab(ix, window, cx);
                     }
                 }
             });
@@ -622,7 +645,7 @@ impl NotePadApp {
                 self.session_store.remove_draft(tab_id);
 
                 if self.config.record_saved_file_dir(&path) {
-                    let _ = self.config.save();
+                    self.schedule_config_save(cx);
                 }
                 self.refresh_vault_tree();
                 self.persist_session_snapshot(cx);
@@ -674,11 +697,9 @@ impl NotePadApp {
                 .entrance(DialogEntrance::Fade)
                 .centered()
                 .child(
-                    v_flex().gap_2().child(
-                        Label::new(format!(
-                            "Save changes to \"{title}\" before closing?"
-                        )),
-                    ),
+                    v_flex().gap_2().child(Label::new(format!(
+                        "Save changes to \"{title}\" before closing?"
+                    ))),
                 )
                 .footer(
                     DialogFooter::new()
@@ -790,10 +811,7 @@ impl NotePadApp {
 
         let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| {
             match ev {
-                InputEvent::PressEnter { .. } => {
-                    this.commit_header_rename(window, cx);
-                }
-                InputEvent::Blur => {
+                InputEvent::PressEnter { .. } | InputEvent::Blur => {
                     this.commit_header_rename(window, cx);
                 }
                 _ => {}
@@ -897,7 +915,7 @@ impl NotePadApp {
                     }
                     this.expanded_dirs.clear();
                     this.refresh_vault_tree();
-                    let _ = this.config.save();
+                    this.schedule_config_save(cx);
                     cx.notify();
                 }
             });
@@ -1139,7 +1157,6 @@ impl NotePadApp {
                                         Ok(()) => {
                                             window.close_dialog(cx);
                                             view_del.update(cx, |this, cx| {
-                                                // Close tabs backed by deleted path(s).
                                                 let mut ix = 0;
                                                 while ix < this.tabs.len() {
                                                     let matches = this.tabs[ix]
@@ -1183,7 +1200,7 @@ impl NotePadApp {
             self.sidebar_anim_epoch = self.sidebar_anim_epoch.wrapping_add(1);
             self.refresh_vault_tree();
         }
-        let _ = self.config.save();
+        self.schedule_config_save(cx);
         cx.notify();
     }
 
@@ -1204,8 +1221,8 @@ impl NotePadApp {
         };
         self.config.theme_id = Some(preset.id.to_string());
         self.config.active_custom_theme = None;
-        apply_config_theme(&self.config, None, window, cx);
-        let _ = self.config.save();
+        apply_config_theme(&self.config, Some(self.cached_mono_font.clone()), window, cx);
+        self.schedule_config_save(cx);
         cx.notify();
     }
 
@@ -1217,8 +1234,8 @@ impl NotePadApp {
                 AppThemeMode::Light
             };
             self.config.active_custom_theme = Some(name.to_string());
-            apply_config_theme(&self.config, None, window, cx);
-            let _ = self.config.save();
+            apply_config_theme(&self.config, Some(self.cached_mono_font.clone()), window, cx);
+            self.schedule_config_save(cx);
             cx.notify();
         }
     }
@@ -1230,8 +1247,8 @@ impl NotePadApp {
         cx: &mut Context<Self>,
     ) {
         self.config.custom_accent = accent_hex;
-        apply_config_theme(&self.config, None, window, cx);
-        let _ = self.config.save();
+        apply_config_theme(&self.config, Some(self.cached_mono_font.clone()), window, cx);
+        self.schedule_config_save(cx);
         cx.notify();
     }
 
@@ -1239,7 +1256,7 @@ impl NotePadApp {
         if self.config.animations_enabled != enabled {
             self.config.animations_enabled = enabled;
             apply_animations_preference(enabled, cx);
-            let _ = self.config.save();
+            self.schedule_config_save(cx);
             cx.notify();
         }
     }
@@ -1249,7 +1266,7 @@ impl NotePadApp {
         for tab in &self.tabs {
             tab.apply_editor_config(&self.config, window, cx);
         }
-        let _ = self.config.save();
+        self.schedule_config_save(cx);
         cx.notify();
     }
 
@@ -1258,7 +1275,7 @@ impl NotePadApp {
         for tab in &self.tabs {
             tab.apply_editor_config(&self.config, window, cx);
         }
-        let _ = self.config.save();
+        self.schedule_config_save(cx);
         cx.notify();
     }
 
@@ -1267,13 +1284,13 @@ impl NotePadApp {
         for tab in &self.tabs {
             tab.apply_editor_config(&self.config, window, cx);
         }
-        let _ = self.config.save();
+        self.schedule_config_save(cx);
         cx.notify();
     }
 
     fn adjust_font_size(&mut self, delta: f32, cx: &mut Context<Self>) {
         self.config.font_size = (self.config.font_size + delta).clamp(12.0, 28.0);
-        let _ = self.config.save();
+        self.schedule_config_save(cx);
         cx.notify();
     }
 
@@ -1300,7 +1317,7 @@ impl NotePadApp {
                 {
                     this.config.default_save_dir = Some(dir);
                     this.refresh_vault_tree();
-                    let _ = this.config.save();
+                    this.schedule_config_save(cx);
                     cx.notify();
                 }
             });
@@ -1319,7 +1336,7 @@ impl NotePadApp {
         }
         self.config.shortcuts.set(action, binding);
         apply_keybindings(&self.config.shortcuts, cx, action_for_shortcut);
-        let _ = self.config.save();
+        self.schedule_config_save(cx);
         cx.notify();
         true
     }
@@ -1327,7 +1344,7 @@ impl NotePadApp {
     fn reset_all_shortcuts(&mut self, cx: &mut Context<Self>) {
         self.config.shortcuts.reset_all();
         apply_keybindings(&self.config.shortcuts, cx, action_for_shortcut);
-        let _ = self.config.save();
+        self.schedule_config_save(cx);
         cx.notify();
     }
 
@@ -1370,7 +1387,6 @@ impl NotePadApp {
             .border_r_1()
             .border_color(theme.sidebar_border)
             .text_color(theme.sidebar_foreground)
-            // Vault Header + Vault Actions
             .child(
                 h_flex()
                     .h(px(40.))
@@ -1446,7 +1462,6 @@ impl NotePadApp {
                             ),
                     ),
             )
-            // Scrollable Vault Tree with extra bottom padding so items scroll clear of fade
             .child(
                 div()
                     .flex_1()
@@ -1665,7 +1680,7 @@ impl NotePadApp {
                             })),
                     ),
             )
-            // Soft gradient fade + pinned Settings footer (no hard horizontal cut)
+            // Soft gradient fade + pinned Settings footer
             .child(
                 v_flex()
                     .occlude()
@@ -1760,6 +1775,7 @@ struct SettingsView {
     app: Entity<NotePadApp>,
     section: SettingsSection,
     accent_input: Entity<InputState>,
+    // Custom Theme Builder inputs
     ct_name: Entity<InputState>,
     ct_bg: Entity<InputState>,
     ct_sidebar: Entity<InputState>,
@@ -1769,6 +1785,7 @@ struct SettingsView {
     ct_muted: Entity<InputState>,
     ct_accent: Entity<InputState>,
     ct_is_dark: bool,
+    // Shortcut recording state
     recording_shortcut: Option<ShortcutAction>,
     shortcut_focus: FocusHandle,
     _observe: Subscription,
@@ -1978,7 +1995,7 @@ impl Render for SettingsView {
         let (section_title, section_subtitle) = match self.section {
             SettingsSection::Appearance => (
                 "Appearance",
-                "Customize theme, typography, layout, and motion accessibility.",
+                "Customize typography, indentation guides, wrap, and motion accessibility.",
             ),
             SettingsSection::Themes => (
                 "Themes & Accent",
@@ -1994,7 +2011,7 @@ impl Render for SettingsView {
             ),
             SettingsSection::Shortcuts => (
                 "Keyboard Shortcuts",
-                "Click Edit on any shortcut and press a new key combination.",
+                "Click Record on any shortcut and press a new key combination.",
             ),
             SettingsSection::About => (
                 "About NotePad",
@@ -2106,7 +2123,7 @@ impl Render for SettingsView {
                         .on_change(move |checked, _, cx| {
                             view_mono.update(cx, |this, cx| {
                                 this.config.monospace_font = *checked;
-                                let _ = this.config.save();
+                                this.schedule_config_save(cx);
                                 cx.notify();
                             });
                         }),
@@ -2175,6 +2192,7 @@ impl Render for SettingsView {
                 v_flex()
                     .gap_5()
                     .py_3()
+                    // Preloaded Popular Themes
                     .child(
                         v_flex()
                             .gap_2p5()
@@ -2243,6 +2261,7 @@ impl Render for SettingsView {
                                     })),
                             ),
                     )
+                    // Custom Accent Color
                     .child(
                         v_flex()
                             .gap_2p5()
@@ -2328,6 +2347,7 @@ impl Render for SettingsView {
                                     }),
                             ),
                     )
+                    // Saved Custom Themes
                     .when(!cfg.custom_themes.is_empty(), |this| {
                         this.child(
                             v_flex()
@@ -2408,12 +2428,12 @@ impl Render for SettingsView {
                                                                         this.config.active_custom_theme = None;
                                                                         apply_config_theme(
                                                                             &this.config,
-                                                                            None,
+                                                                            Some(this.cached_mono_font.clone()),
                                                                             window,
                                                                             cx,
                                                                         );
                                                                     }
-                                                                    let _ = this.config.save();
+                                                                    this.schedule_config_save(cx);
                                                                     cx.notify();
                                                                 });
                                                             }),
@@ -2423,6 +2443,7 @@ impl Render for SettingsView {
                                 )),
                         )
                     })
+                    // Custom Theme Builder
                     .child(
                         v_flex()
                             .gap_3()
@@ -2574,7 +2595,7 @@ impl Render for SettingsView {
                                                 view_clear_dir.update(cx, |this, cx| {
                                                     this.config.default_save_dir = None;
                                                     this.refresh_vault_tree();
-                                                    let _ = this.config.save();
+                                                    this.schedule_config_save(cx);
                                                     cx.notify();
                                                 });
                                             }),
@@ -2592,7 +2613,7 @@ impl Render for SettingsView {
                         .on_change(move |checked, _, cx| {
                             view_remember.update(cx, |this, cx| {
                                 this.config.remember_last_save_dir = *checked;
-                                let _ = this.config.save();
+                                this.schedule_config_save(cx);
                                 cx.notify();
                             });
                         }),
@@ -2628,7 +2649,7 @@ impl Render for SettingsView {
                         .on_change(move |checked, _, cx| {
                             view_autosave.update(cx, |this, cx| {
                                 this.config.auto_save = *checked;
-                                let _ = this.config.save();
+                                this.schedule_config_save(cx);
                                 cx.notify();
                             });
                         }),
@@ -2677,7 +2698,7 @@ impl Render for SettingsView {
                                 } else {
                                     this.persist_session_snapshot(cx);
                                 }
-                                let _ = this.config.save();
+                                this.schedule_config_save(cx);
                                 cx.notify();
                             });
                         }),
@@ -2692,7 +2713,7 @@ impl Render for SettingsView {
                         .on_change(move |checked, _, cx| {
                             view_path_toggle.update(cx, |this, cx| {
                                 this.config.show_status_bar_path = *checked;
-                                let _ = this.config.save();
+                                this.schedule_config_save(cx);
                                 cx.notify();
                             });
                         }),
@@ -2710,6 +2731,7 @@ impl Render for SettingsView {
                             return;
                         };
                         let key_str = event.keystroke.key.as_str();
+                        // Ignore standalone modifier key presses while recording.
                         if matches!(
                             key_str,
                             "control" | "shift" | "alt" | "platform" | "super" | "meta"
@@ -2900,7 +2922,7 @@ impl Render for SettingsView {
             .h(px(600.))
             .rounded(theme.radius_lg)
             .overflow_hidden()
-            // Left Navigation Column
+            // Left Navigation Rail
             .child(
                 v_flex()
                     .w(px(216.))
@@ -2984,7 +3006,7 @@ impl Render for SettingsView {
                             )),
                     ),
             )
-            // Right Content Column
+            // Right Content Pane (top-right X close only, no redundant bottom Close button)
             .child(
                 v_flex()
                     .flex_1()
@@ -3101,7 +3123,7 @@ fn delay_btn(
         .on_click(move |_, _, cx| {
             view.update(cx, |this, cx| {
                 this.config.auto_save_delay_ms = ms;
-                let _ = this.config.save();
+                this.schedule_config_save(cx);
                 cx.notify();
             });
         })
@@ -3138,7 +3160,7 @@ impl Render for NotePadApp {
                 format!("Saves to {}", self.config.preferred_save_dir().display())
             });
         let editor_font = if self.config.monospace_font {
-            theme.mono_font_family.clone()
+            self.cached_mono_font.clone()
         } else {
             theme.font_family.clone()
         };
@@ -3148,13 +3170,13 @@ impl Render for NotePadApp {
 
         v_flex()
             .size_full()
+            .bg(theme.background)
+            .text_color(theme.foreground)
             .rounded_tl(radii.top_left)
             .rounded_tr(radii.top_right)
             .rounded_bl(radii.bottom_left)
             .rounded_br(radii.bottom_right)
             .overflow_hidden()
-            .bg(theme.background)
-            .text_color(theme.foreground)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &NewTab, window, cx| {
                 this.create_new_tab(None, None, None, "", false, window, cx);
@@ -3231,14 +3253,14 @@ impl Render for NotePadApp {
             }))
             .on_action(cx.listener(|this, _: &ZoomReset, _, cx| {
                 this.config.font_size = 16.0;
-                let _ = this.config.save();
+                this.schedule_config_save(cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &QuitApp, _, cx| {
                 this.flush_on_exit(cx);
                 cx.quit();
             }))
-            // 1. Spacious Unified Header / TitleBar
+            // 1. Unified Header / TitleBar (no redundant New Tab or duplicate Settings icon)
             .child(
                 TitleBar::new()
                     .h(px(46.))
@@ -3325,7 +3347,7 @@ impl Render for NotePadApp {
                                             .mx_1()
                                             .bg(theme.border),
                                     )
-                                    // Clean borderless Editable Filename in Header
+                                    // Borderless Editable Filename in Header
                                     .child(
                                         h_flex()
                                             .gap_2()
@@ -3661,7 +3683,6 @@ impl Render for NotePadApp {
                                             )
                                         },
                                     )
-                                    // Optional bottom-left path pill (disabled by default; toggle in Settings)
                                     .when(self.config.show_status_bar_path, |this| {
                                         this.child(
                                             h_flex()
@@ -3686,17 +3707,15 @@ impl Render for NotePadApp {
                                                         .truncate(),
                                                 )
                                                 .when_some(self.status_hint.clone(), |this, hint| {
-                                                    this.child(Label::new("·").text_xs())
-                                                        .child(
-                                                            Label::new(hint)
-                                                                .text_xs()
-                                                                .flex_shrink_0()
-                                                                .text_color(theme.foreground),
-                                                        )
+                                                    this.child(Label::new("·").text_xs()).child(
+                                                        Label::new(hint)
+                                                            .text_xs()
+                                                            .flex_shrink_0()
+                                                            .text_color(theme.foreground),
+                                                    )
                                                 }),
                                         )
                                     })
-                                    // Obsidian-style bottom-right corner stats pill inside the editor
                                     .child(
                                         h_flex()
                                             .absolute()
