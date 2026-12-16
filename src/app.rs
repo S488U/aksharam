@@ -1045,6 +1045,7 @@ impl NotePadApp {
                         .child(
                             Button::new("cancel-close")
                                 .ghost()
+                                .cursor_pointer()
                                 .label("Cancel")
                                 .on_click(|_, window, cx| {
                                     window.close_dialog(cx);
@@ -1053,6 +1054,7 @@ impl NotePadApp {
                         .child(
                             Button::new("discard-close")
                                 .danger()
+                                .cursor_pointer()
                                 .label("Don't Save")
                                 .on_click(move |_, window, cx| {
                                     window.close_dialog(cx);
@@ -1068,6 +1070,7 @@ impl NotePadApp {
                         .child(
                             Button::new("save-close")
                                 .primary()
+                                .cursor_pointer()
                                 .label(if has_path { "Save" } else { "Save..." })
                                 .on_click(move |_, window, cx| {
                                     window.close_dialog(cx);
@@ -1302,6 +1305,7 @@ impl NotePadApp {
                         .child(
                             Button::new("cancel-mkdir")
                                 .ghost()
+                                .cursor_pointer()
                                 .label("Cancel")
                                 .on_click(|_, window, cx| {
                                     window.close_dialog(cx);
@@ -1310,6 +1314,7 @@ impl NotePadApp {
                         .child(
                             Button::new("confirm-mkdir")
                                 .primary()
+                                .cursor_pointer()
                                 .label("Create")
                                 .on_click(move |_, window, cx| {
                                     let raw = input_ok.read(cx).value().to_string();
@@ -1383,6 +1388,7 @@ impl NotePadApp {
                         .child(
                             Button::new("cancel-rn")
                                 .ghost()
+                                .cursor_pointer()
                                 .label("Cancel")
                                 .on_click(|_, window, cx| {
                                     window.close_dialog(cx);
@@ -1391,6 +1397,7 @@ impl NotePadApp {
                         .child(
                             Button::new("confirm-rn")
                                 .primary()
+                                .cursor_pointer()
                                 .label("Rename")
                                 .on_click(move |_, window, cx| {
                                     let raw = input_ok.read(cx).value().to_string();
@@ -1477,6 +1484,7 @@ impl NotePadApp {
                         .child(
                             Button::new("cancel-del")
                                 .ghost()
+                                .cursor_pointer()
                                 .label("Cancel")
                                 .on_click(|_, window, cx| {
                                     window.close_dialog(cx);
@@ -1485,6 +1493,7 @@ impl NotePadApp {
                         .child(
                             Button::new("confirm-del")
                                 .danger()
+                                .cursor_pointer()
                                 .label("Delete")
                                 .on_click(move |_, window, cx| {
                                     let res = if is_dir {
@@ -1774,6 +1783,7 @@ impl NotePadApp {
                                 Button::new("vault-new-note")
                                     .ghost()
                                     .small()
+                                    .cursor_pointer()
                                     .icon(Icon::from(LucideIcon::FilePlus).size(px(16.)))
                                     .tooltip("New Note in Vault")
                                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -1785,6 +1795,7 @@ impl NotePadApp {
                                 Button::new("vault-new-folder")
                                     .ghost()
                                     .small()
+                                    .cursor_pointer()
                                     .icon(Icon::from(LucideIcon::FolderPlus).size(px(16.)))
                                     .tooltip("New Folder in Vault")
                                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -1796,6 +1807,7 @@ impl NotePadApp {
                                 Button::new("vault-refresh")
                                     .ghost()
                                     .small()
+                                    .cursor_pointer()
                                     .icon(Icon::new(IconName::RefreshCw).size(px(15.)))
                                     .tooltip("Refresh Vault")
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1831,6 +1843,7 @@ impl NotePadApp {
                                             Button::new("empty-new-note")
                                                 .small()
                                                 .secondary()
+                                                .cursor_pointer()
                                                 .icon(
                                                     Icon::from(LucideIcon::FilePlus)
                                                         .size(px(15.)),
@@ -2413,6 +2426,7 @@ impl Render for SettingsView {
                         .child(
                             Button::new("theme-light")
                                 .small()
+                                .cursor_pointer()
                                 .with_variant(if cfg.theme == AppThemeMode::Light {
                                     gpui_kit::component::button::ButtonVariant::Primary
                                 } else {
@@ -2429,6 +2443,7 @@ impl Render for SettingsView {
                         .child(
                             Button::new("theme-dark")
                                 .small()
+                                .cursor_pointer()
                                 .with_variant(if cfg.theme == AppThemeMode::Dark {
                                     gpui_kit::component::button::ButtonVariant::Primary
                                 } else {
@@ -2455,6 +2470,7 @@ impl Render for SettingsView {
                             Button::new("font-minus")
                                 .small()
                                 .secondary()
+                                .cursor_pointer()
                                 .icon(IconName::Minus)
                                 .on_click(move |_, _, cx| {
                                     view_zoom_out.update(cx, |this, cx| {
@@ -2467,6 +2483,7 @@ impl Render for SettingsView {
                             Button::new("font-plus")
                                 .small()
                                 .secondary()
+                                .cursor_pointer()
                                 .icon(IconName::Plus)
                                 .on_click(move |_, _, cx| {
                                     view_zoom_in.update(cx, |this, cx| {
@@ -2481,6 +2498,7 @@ impl Render for SettingsView {
                     &theme,
                     true,
                     Switch::new("setting-mono")
+                        .cursor_pointer()
                         .checked(cfg.monospace_font)
                         .on_change(move |checked, _, cx| {
                             view_mono.update(cx, |this, cx| {
@@ -2496,6 +2514,7 @@ impl Render for SettingsView {
                     &theme,
                     true,
                     Switch::new("setting-wrap")
+                        .cursor_pointer()
                         .checked(cfg.word_wrap)
                         .on_change(move |_, window, cx| {
                             view_wrap.update(cx, |this, cx| {
@@ -2509,6 +2528,7 @@ impl Render for SettingsView {
                     &theme,
                     true,
                     Switch::new("setting-line-numbers")
+                        .cursor_pointer()
                         .checked(cfg.show_line_numbers)
                         .on_change(move |_, window, cx| {
                             view_lines.update(cx, |this, cx| {
@@ -2522,6 +2542,7 @@ impl Render for SettingsView {
                     &theme,
                     true,
                     Switch::new("setting-indent-guides")
+                        .cursor_pointer()
                         .checked(cfg.show_indent_guides)
                         .on_change(move |_, window, cx| {
                             view_guides.update(cx, |this, cx| {
@@ -2535,6 +2556,7 @@ impl Render for SettingsView {
                     &theme,
                     false,
                     Switch::new("setting-animations")
+                        .cursor_pointer()
                         .checked(cfg.animations_enabled)
                         .on_change(move |checked, _, cx| {
                             view_anim.update(cx, |this, cx| {
@@ -2675,6 +2697,7 @@ impl Render for SettingsView {
                                         Button::new("apply-accent")
                                             .small()
                                             .secondary()
+                                            .cursor_pointer()
                                             .label("Apply")
                                             .on_click(move |_, window, cx| {
                                                 let raw = accent_input.read(cx).value().to_string();
@@ -2699,6 +2722,7 @@ impl Render for SettingsView {
                                             Button::new("reset-accent")
                                                 .small()
                                                 .ghost()
+                                                .cursor_pointer()
                                                 .label("Reset")
                                                 .on_click(move |_, window, cx| {
                                                     view_accent_reset.update(cx, |this, cx| {
@@ -2772,6 +2796,7 @@ impl Render for SettingsView {
                                                         Button::new(("del-ct", ix))
                                                             .ghost()
                                                             .xsmall()
+                                                            .cursor_pointer()
                                                             .icon(
                                                                 Icon::new(IconName::Close)
                                                                     .size(px(12.)),
@@ -2825,6 +2850,7 @@ impl Render for SettingsView {
                                             .child(Label::new("Dark Base").text_xs())
                                             .child(
                                                 Switch::new("ct-is-dark")
+                                                    .cursor_pointer()
                                                     .checked(self.ct_is_dark)
                                                     .on_change(cx.listener(
                                                         |this, checked, _, cx| {
@@ -2853,6 +2879,7 @@ impl Render for SettingsView {
                                     Button::new("save-custom-theme")
                                         .small()
                                         .primary()
+                                        .cursor_pointer()
                                         .icon(Icon::new(IconName::Check).size(px(14.)))
                                         .label("Save & Apply Theme")
                                         .on_click(cx.listener(|this, _, window, cx| {
@@ -2897,6 +2924,7 @@ impl Render for SettingsView {
                                     Button::new("choose-vault-dir")
                                         .small()
                                         .secondary()
+                                        .cursor_pointer()
                                         .icon(IconName::FolderOpen)
                                         .label("Change...")
                                         .on_click(move |_, window, cx| {
@@ -2939,6 +2967,7 @@ impl Render for SettingsView {
                                     Button::new("choose-default-dir")
                                         .small()
                                         .secondary()
+                                        .cursor_pointer()
                                         .icon(IconName::FolderOpen)
                                         .label("Choose...")
                                         .on_click(move |_, window, cx| {
@@ -2952,6 +2981,7 @@ impl Render for SettingsView {
                                         Button::new("reset-default-dir")
                                             .small()
                                             .ghost()
+                                            .cursor_pointer()
                                             .label("Reset")
                                             .on_click(move |_, _, cx| {
                                                 view_clear_dir.update(cx, |this, cx| {
@@ -2971,6 +3001,7 @@ impl Render for SettingsView {
                     &theme,
                     true,
                     Switch::new("setting-remember-dir")
+                        .cursor_pointer()
                         .checked(cfg.remember_last_save_dir)
                         .on_change(move |checked, _, cx| {
                             view_remember.update(cx, |this, cx| {
@@ -3007,6 +3038,7 @@ impl Render for SettingsView {
                     &theme,
                     true,
                     Switch::new("setting-autosave")
+                        .cursor_pointer()
                         .checked(cfg.auto_save)
                         .on_change(move |checked, _, cx| {
                             view_autosave.update(cx, |this, cx| {
@@ -3051,6 +3083,7 @@ impl Render for SettingsView {
                     &theme,
                     true,
                     Switch::new("setting-restore")
+                        .cursor_pointer()
                         .checked(cfg.restore_session)
                         .on_change(move |checked, _, cx| {
                             view_restore.update(cx, |this, cx| {
@@ -3071,6 +3104,7 @@ impl Render for SettingsView {
                     &theme,
                     false,
                     Switch::new("setting-status-path")
+                        .cursor_pointer()
                         .checked(cfg.show_status_bar_path)
                         .on_change(move |checked, _, cx| {
                             view_path_toggle.update(cx, |this, cx| {
@@ -3142,6 +3176,7 @@ impl Render for SettingsView {
                                 Button::new("reset-all-shortcuts")
                                     .small()
                                     .ghost()
+                                    .cursor_pointer()
                                     .label("Reset All Defaults")
                                     .on_click(move |_, _, cx| {
                                         view_reset_all.update(cx, |this, cx| {
@@ -3195,6 +3230,7 @@ impl Render for SettingsView {
                                         Button::new(("edit-sc", ix))
                                             .small()
                                             .secondary()
+                                            .cursor_pointer()
                                             .label(if is_recording { "Cancel" } else { "Edit" })
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 if this.recording_shortcut == Some(action) {
@@ -3211,6 +3247,7 @@ impl Render for SettingsView {
                                             Button::new(("reset-sc", ix))
                                                 .small()
                                                 .ghost()
+                                                .cursor_pointer()
                                                 .label("Reset")
                                                 .on_click(move |_, _, cx| {
                                                     view_reset_one.update(cx, |this, cx| {
@@ -3404,6 +3441,7 @@ impl Render for SettingsView {
                                 Button::new("settings-x")
                                     .ghost()
                                     .small()
+                                    .cursor_pointer()
                                     .icon(Icon::new(IconName::Close).size(px(16.)))
                                     .on_click(|_, window, cx| {
                                         window.close_dialog(cx);
@@ -3484,6 +3522,7 @@ fn delay_btn(
     let active = current_ms == ms;
     Button::new(id)
         .small()
+        .cursor_pointer()
         .with_variant(if active {
             gpui_kit::component::button::ButtonVariant::Primary
         } else {
@@ -3691,6 +3730,7 @@ impl Render for NotePadApp {
                                     .child(
                                         Button::new("tb-open")
                                             .ghost()
+                                            .cursor_pointer()
                                             .icon(Icon::new(IconName::FolderOpen).size(px(18.)))
                                             .tooltip("Open File (Ctrl+O)")
                                             .on_click(cx.listener(|this, _, window, cx| {
@@ -3700,6 +3740,7 @@ impl Render for NotePadApp {
                                     .child(
                                         Button::new("tb-save")
                                             .ghost()
+                                            .cursor_pointer()
                                             .icon(Icon::from(LucideIcon::Save).size(px(18.)))
                                             .tooltip("Save (Ctrl+S)")
                                             .on_click(cx.listener(|this, _, window, cx| {
@@ -3715,6 +3756,7 @@ impl Render for NotePadApp {
                                     .child(
                                         Button::new("tb-save-as")
                                             .ghost()
+                                            .cursor_pointer()
                                             .icon(Icon::from(LucideIcon::SaveAll).size(px(18.)))
                                             .tooltip("Save As... (Ctrl+Shift+S)")
                                             .on_click(cx.listener(|this, _, window, cx| {
@@ -3841,6 +3883,7 @@ impl Render for NotePadApp {
                                     .child(
                                         Button::new("tb-find")
                                             .ghost()
+                                            .cursor_pointer()
                                             .icon(Icon::new(IconName::Search).size(px(17.)))
                                             .tooltip("Find & Replace (Ctrl+H)")
                                             .on_click(cx.listener(|this, _, window, cx| {
@@ -3850,6 +3893,7 @@ impl Render for NotePadApp {
                                     .child(
                                         Button::new("tb-wrap")
                                             .ghost()
+                                            .cursor_pointer()
                                             .icon(
                                                 Icon::from(LucideIcon::TextWrap).size(px(17.)),
                                             )
@@ -3865,6 +3909,7 @@ impl Render for NotePadApp {
                                     .child(
                                         Button::new("tb-theme")
                                             .ghost()
+                                            .cursor_pointer()
                                             .icon(
                                                 Icon::new(match self.config.theme {
                                                     AppThemeMode::Dark => IconName::Sun,
@@ -3978,6 +4023,7 @@ impl Render for NotePadApp {
                                                 let title = tab.display_title();
                                                 let is_dirty = tab.dirty;
                                                 Tab::new()
+                                                    .cursor_pointer()
                                                     .label(title)
                                                     .on_mouse_down(
                                                         MouseButton::Middle,
@@ -4004,6 +4050,7 @@ impl Render for NotePadApp {
                                                                 Button::new(("tab-close", ix))
                                                                     .ghost()
                                                                     .xsmall()
+                                                                    .cursor_pointer()
                                                                     .icon(
                                                                         Icon::new(IconName::Close)
                                                                             .size(px(13.)),
@@ -4025,6 +4072,7 @@ impl Render for NotePadApp {
                                                 Button::new("add-tab-btn")
                                                     .ghost()
                                                     .small()
+                                                    .cursor_pointer()
                                                     .icon(
                                                         Icon::new(IconName::Plus).size(px(16.)),
                                                     )
