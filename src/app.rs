@@ -8,8 +8,8 @@ use crate::themes::{
     resolve_palette,
 };
 use crate::vault::{
-    VaultEntry, next_unique_note_name, rename_entry, scan_vault_tree, unique_target_path,
-    validate_entry_name,
+    VaultEntry, move_entry, next_unique_note_name, rename_entry, scan_vault_tree,
+    unique_target_path, validate_entry_name,
 };
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::input::{DiagnosticColors, Editor as BaseEditor, InputEditorStyle};
@@ -119,6 +119,42 @@ impl Render for DraggedTab {
             .font_medium()
             .text_color(theme.foreground)
             .child(self.title.clone())
+    }
+}
+
+#[derive(Clone)]
+struct DraggedVaultEntry {
+    path: PathBuf,
+    name: String,
+    is_dir: bool,
+}
+
+impl Render for DraggedVaultEntry {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        h_flex()
+            .px_2p5()
+            .py_1()
+            .gap_1p5()
+            .items_center()
+            .rounded(theme.radius)
+            .bg(theme.sidebar_accent)
+            .border_1()
+            .border_color(theme.primary)
+            .shadow_md()
+            .text_xs()
+            .font_medium()
+            .text_color(theme.foreground)
+            .child(
+                Icon::new(if self.is_dir {
+                    IconName::Folder
+                } else {
+                    IconName::FileText
+                })
+                .size(px(13.))
+                .text_color(theme.primary),
+            )
+            .child(self.name.clone())
     }
 }
 
@@ -1624,6 +1660,36 @@ impl NotePadApp {
         });
     }
 
+    fn move_vault_entry(
+        &mut self,
+        src: &Path,
+        dest_dir: &Path,
+        is_dir: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if src == dest_dir || src.parent() == Some(dest_dir) {
+            return;
+        }
+        match move_entry(src, dest_dir) {
+            Ok(new_path) => {
+                if new_path != src {
+                    self.expanded_dirs.insert(dest_dir.to_path_buf());
+                    self.retarget_paths_after_rename(src, &new_path, is_dir, cx);
+                    let folder_name = dest_dir
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("folder");
+                    self.status_hint = Some(format!("Moved to {folder_name}").into());
+                    cx.notify();
+                }
+            }
+            Err(err) => {
+                window.push_notification(err.to_string(), cx);
+            }
+        }
+    }
+
     fn retarget_paths_after_rename(
         &mut self,
         old_path: &Path,
@@ -1963,6 +2029,23 @@ impl NotePadApp {
                             .rounded_md()
                             .cursor_pointer()
                             .hover(|s| s.bg(theme.sidebar_accent))
+                            .drag_over::<DraggedVaultEntry>(|style, _, _, cx| {
+                                style
+                                    .bg(cx.theme().sidebar_accent)
+                                    .border_1()
+                                    .border_color(cx.theme().primary)
+                            })
+                            .on_drop(cx.listener(|this, dragged: &DraggedVaultEntry, window, cx| {
+                                cx.stop_propagation();
+                                let root = this.config.active_vault_dir();
+                                this.move_vault_entry(
+                                    &dragged.path,
+                                    &root,
+                                    dragged.is_dir,
+                                    window,
+                                    cx,
+                                );
+                            }))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.pick_vault_dir(window, cx);
                             }))
@@ -2069,6 +2152,12 @@ impl NotePadApp {
                                     && active_file_path.as_ref().is_some_and(|p| p == &path);
                                 let view_menu = view_ctx.clone();
                                 let path_menu = path.clone();
+                                let drag_entry = DraggedVaultEntry {
+                                    path: path.clone(),
+                                    name: entry.name.clone(),
+                                    is_dir,
+                                };
+                                let drop_dir = path.clone();
 
                                 h_flex()
                                     .id(("vault-entry", ix))
@@ -2080,6 +2169,27 @@ impl NotePadApp {
                                     .items_center()
                                     .rounded_md()
                                     .cursor_pointer()
+                                    .on_drag(drag_entry, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                                    .when(is_dir, |this| {
+                                        this.drag_over::<DraggedVaultEntry>(|style, _, _, cx| {
+                                            style
+                                                .bg(cx.theme().sidebar_accent)
+                                                .border_1()
+                                                .border_color(cx.theme().primary)
+                                        })
+                                        .on_drop(cx.listener(
+                                            move |this, dragged: &DraggedVaultEntry, window, cx| {
+                                                cx.stop_propagation();
+                                                this.move_vault_entry(
+                                                    &dragged.path,
+                                                    &drop_dir,
+                                                    dragged.is_dir,
+                                                    window,
+                                                    cx,
+                                                );
+                                            },
+                                        ))
+                                    })
                                     .when(is_active, |this| {
                                         this.bg(theme.sidebar_accent)
                                             .text_color(theme.sidebar_accent_foreground)

@@ -216,6 +216,31 @@ pub fn rename_entry(old_path: &Path, new_name: &str) -> Result<PathBuf> {
     Ok(target)
 }
 
+/// Moves `src` (file or folder) into `dest_dir`, validating against cycles and conflicts.
+pub fn move_entry(src: &Path, dest_dir: &Path) -> Result<PathBuf> {
+    if !dest_dir.is_dir() {
+        bail!("Destination {} is not a folder", dest_dir.display());
+    }
+    if src == dest_dir || dest_dir.starts_with(src) {
+        bail!("Cannot move a folder into itself");
+    }
+    if src.parent() == Some(dest_dir) {
+        return Ok(src.to_path_buf());
+    }
+    let name = src.file_name().context("item has no file name")?;
+    let target = dest_dir.join(name);
+    if target.exists() {
+        bail!(
+            "\"{}\" already exists in target folder",
+            name.to_string_lossy()
+        );
+    }
+    fs::rename(src, &target).with_context(|| {
+        format!("failed to move {} to {}", src.display(), target.display())
+    })?;
+    Ok(target)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -287,6 +312,33 @@ mod tests {
 
         let target = unique_target_path(&root, "Note.txt");
         assert_eq!(target.file_name().unwrap(), "Note-2.txt");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn move_entry_validates_descendants_and_conflicts() {
+        let root = temp_dir("move");
+        let folder_a = root.join("A");
+        let folder_b = root.join("B");
+        let sub_a = folder_a.join("Sub");
+        fs::create_dir_all(&sub_a).unwrap();
+        fs::create_dir_all(&folder_b).unwrap();
+        let file = root.join("note.txt");
+        fs::write(&file, "hi").unwrap();
+
+        // Moving folder into its own descendant fails.
+        assert!(move_entry(&folder_a, &sub_a).is_err());
+
+        // Moving file into A succeeds.
+        let moved = move_entry(&file, &folder_a).unwrap();
+        assert_eq!(moved, folder_a.join("note.txt"));
+        assert!(moved.exists() && !file.exists());
+
+        // Conflict check when moving another file with same name.
+        let dup = folder_b.join("note.txt");
+        fs::write(&dup, "other").unwrap();
+        assert!(move_entry(&dup, &folder_a).is_err());
 
         let _ = fs::remove_dir_all(&root);
     }
