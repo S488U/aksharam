@@ -1,0 +1,232 @@
+use anyhow::{Context, Result, bail};
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VaultEntry {
+    pub path: PathBuf,
+    pub name: String,
+    pub is_dir: bool,
+    pub depth: usize,
+    pub expanded: bool,
+}
+
+const MAX_SCAN_DEPTH: usize = 6;
+const MAX_VAULT_ENTRIES: usize = 500;
+
+/// Scans `root` into a flat, depth-annotated tree list respecting `expanded_dirs`.
+/// Directories sort before files, alphabetically case-insensitive. Hidden entries are skipped.
+pub fn scan_vault_tree(root: &Path, expanded_dirs: &HashSet<PathBuf>) -> Vec<VaultEntry> {
+    let mut out = Vec::new();
+    if !root.is_dir() {
+        return out;
+    }
+    scan_dir_recursive(root, 0, expanded_dirs, &mut out);
+    out
+}
+
+fn scan_dir_recursive(
+    dir: &Path,
+    depth: usize,
+    expanded_dirs: &HashSet<PathBuf>,
+    out: &mut Vec<VaultEntry>,
+) {
+    if depth >= MAX_SCAN_DEPTH || out.len() >= MAX_VAULT_ENTRIES {
+        return;
+    }
+    let Ok(read_dir) = fs::read_dir(dir) else {
+        return;
+    };
+
+    let mut dirs = Vec::new();
+    let mut files = Vec::new();
+
+    for entry in read_dir.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        if path.is_dir() {
+            dirs.push((name.to_string(), path));
+        } else if path.is_file() && is_likely_text_file(&path) {
+            files.push((name.to_string(), path));
+        }
+    }
+
+    dirs.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+    files.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+
+    for (name, path) in dirs {
+        if out.len() >= MAX_VAULT_ENTRIES {
+            return;
+        }
+        let expanded = expanded_dirs.contains(&path);
+        out.push(VaultEntry {
+            path: path.clone(),
+            name,
+            is_dir: true,
+            depth,
+            expanded,
+        });
+        if expanded {
+            scan_dir_recursive(&path, depth + 1, expanded_dirs, out);
+        }
+    }
+
+    for (name, path) in files {
+        if out.len() >= MAX_VAULT_ENTRIES {
+            return;
+        }
+        out.push(VaultEntry {
+            path,
+            name,
+            is_dir: false,
+            depth,
+            expanded: false,
+        });
+    }
+}
+
+pub fn is_likely_text_file(path: &Path) -> bool {
+    match path.extension().and_then(|e| e.to_str()) {
+        None => true,
+        Some(ext) => matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "txt"
+                | "md"
+                | "markdown"
+                | "note"
+                | "notes"
+                | "log"
+                | "json"
+                | "yaml"
+                | "yml"
+                | "toml"
+                | "ini"
+                | "conf"
+                | "cfg"
+                | "csv"
+                | "tsv"
+                | "rs"
+                | "py"
+                | "js"
+                | "ts"
+                | "html"
+                | "css"
+                | "sh"
+                | "sql"
+                | "xml"
+        ),
+    }
+}
+
+/// Validates a single filename/folder name component (no path separators or traversal).
+pub fn validate_entry_name(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        bail!("Name cannot be empty");
+    }
+    if trimmed == "." || trimmed == ".." || trimmed.contains('/') || trimmed.contains('\\') {
+        bail!("Name cannot contain slashes or '.' / '..'");
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Creates a unique note file inside `dir` (e.g., `Untitled.txt`, `Untitled-2.txt`, ...).
+pub fn create_unique_note_file(dir: &Path, base_stem: &str) -> Result<PathBuf> {
+    fs::create_dir_all(dir)
+        .with_context(|| format!("failed to access folder {}", dir.display()))?;
+    let mut candidate = dir.join(format!("{base_stem}.txt"));
+    let mut n = 2usize;
+    while candidate.exists() {
+        candidate = dir.join(format!("{base_stem}-{n}.txt"));
+        n += 1;
+    }
+    fs::File::create(&candidate)
+        .with_context(|| format!("failed to create note {}", candidate.display()))?;
+    Ok(candidate)
+}
+
+/// Renames `old_path` to `new_name` in the same parent directory.
+pub fn rename_entry(old_path: &Path, new_name: &str) -> Result<PathBuf> {
+    let clean = validate_entry_name(new_name)?;
+    let parent = old_path.parent().context("item has no parent folder")?;
+    let target = parent.join(&clean);
+    if target == old_path {
+        return Ok(target);
+    }
+    if target.exists() {
+        bail!("\"{clean}\" already exists in this folder");
+    }
+    fs::rename(old_path, &target).with_context(|| {
+        format!(
+            "failed to rename {} to {}",
+            old_path.display(),
+            target.display()
+        )
+    })?;
+    Ok(target)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("notepad_vault_{name}_{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn vault_tree_sorts_dirs_first_and_respects_expanded() {
+        let root = temp_dir("tree");
+        let sub = root.join("Projects");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(sub.join("roadmap.md"), "plan").unwrap();
+        fs::write(root.join("alpha.txt"), "a").unwrap();
+        fs::write(root.join(".hidden.txt"), "skip").unwrap();
+
+        let collapsed = HashSet::new();
+        let entries = scan_vault_tree(&root, &collapsed);
+        assert_eq!(entries.len(), 2);
+        assert!(entries[0].is_dir);
+        assert_eq!(entries[0].name, "Projects");
+        assert_eq!(entries[1].name, "alpha.txt");
+
+        let mut expanded = HashSet::new();
+        expanded.insert(sub.clone());
+        let entries_open = scan_vault_tree(&root, &expanded);
+        assert_eq!(entries_open.len(), 3);
+        assert_eq!(entries_open[1].name, "roadmap.md");
+        assert_eq!(entries_open[1].depth, 1);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn create_and_rename_note_validates_conflicts() {
+        let root = temp_dir("rename");
+        let p1 = create_unique_note_file(&root, "Note").unwrap();
+        let p2 = create_unique_note_file(&root, "Note").unwrap();
+        assert_eq!(p1.file_name().unwrap(), "Note.txt");
+        assert_eq!(p2.file_name().unwrap(), "Note-2.txt");
+
+        assert!(rename_entry(&p2, "Note.txt").is_err());
+        assert!(rename_entry(&p2, "bad/name.txt").is_err());
+        let renamed = rename_entry(&p2, "Renamed.md").unwrap();
+        assert!(renamed.exists());
+        assert!(!p2.exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+}

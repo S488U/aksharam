@@ -1,0 +1,2751 @@
+use crate::config::{AppConfig, AppThemeMode};
+use crate::editor_tab::TabDocument;
+use crate::fs_util::atomic_write;
+use crate::session::{SessionManifest, SessionStore, SessionTab};
+use crate::vault::{
+    VaultEntry, create_unique_note_file, rename_entry, scan_vault_tree, validate_entry_name,
+};
+use gpui_kit::assets::IconName as LucideIcon;
+use gpui_kit::base::{ReduceMotionPreference, set_reduce_motion_preference};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::dialog::DialogFooter;
+use gpui_kit::component::input::{Editor, EditorState, Escape, Input, InputEvent, InputState};
+use gpui_kit::component::label::Label;
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, Theme, ThemeMode, TitleBar,
+    WindowExt as _, animation::ease_out_cubic, h_flex, v_flex, window_corner_radii,
+};
+use gpui_kit::{
+    Animation, AnimationExt as _, AnyElement, App, AppContext as _, ClipboardItem, Context,
+    Entity, FocusHandle, Focusable, Hsla, InteractiveElement as _, IntoElement, KeyBinding,
+    MouseButton, ParentElement as _, PathPromptOptions, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled, Subscription, WeakEntity, Window, actions, div,
+    prelude::FluentBuilder as _, px, rgb,
+};
+use std::cell::Cell;
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+actions!(
+    notepad,
+    [
+        NewTab,
+        OpenFile,
+        SaveFile,
+        SaveFileAs,
+        CloseTab,
+        NextTab,
+        PrevTab,
+        FindInTab,
+        ReplaceInTab,
+        ToggleSidebar,
+        ToggleTheme,
+        ToggleWordWrap,
+        ToggleLineNumbers,
+        OpenSettings,
+        ZoomIn,
+        ZoomOut,
+        ZoomReset,
+        QuitApp,
+    ]
+);
+
+pub fn register_keybindings(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("ctrl-n", NewTab, None),
+        KeyBinding::new("ctrl-o", OpenFile, None),
+        KeyBinding::new("ctrl-s", SaveFile, None),
+        KeyBinding::new("ctrl-shift-s", SaveFileAs, None),
+        KeyBinding::new("ctrl-w", CloseTab, None),
+        KeyBinding::new("ctrl-tab", NextTab, None),
+        KeyBinding::new("ctrl-pagedown", NextTab, None),
+        KeyBinding::new("ctrl-shift-tab", PrevTab, None),
+        KeyBinding::new("ctrl-pageup", PrevTab, None),
+        KeyBinding::new("ctrl-f", FindInTab, None),
+        KeyBinding::new("ctrl-h", ReplaceInTab, None),
+        KeyBinding::new("ctrl-b", ToggleSidebar, None),
+        KeyBinding::new("ctrl-shift-t", ToggleTheme, None),
+        KeyBinding::new("alt-z", ToggleWordWrap, None),
+        KeyBinding::new("ctrl-shift-l", ToggleLineNumbers, None),
+        KeyBinding::new("ctrl-,", OpenSettings, None),
+        KeyBinding::new("ctrl-=", ZoomIn, None),
+        KeyBinding::new("ctrl-+", ZoomIn, None),
+        KeyBinding::new("ctrl--", ZoomOut, None),
+        KeyBinding::new("ctrl-0", ZoomReset, None),
+        KeyBinding::new("ctrl-q", QuitApp, None),
+    ]);
+}
+
+pub struct NotePadApp {
+    focus_handle: FocusHandle,
+    tabs: Vec<TabDocument>,
+    active_tab: usize,
+    next_untitled_index: usize,
+    next_tab_seq: u64,
+    config: AppConfig,
+    session_store: SessionStore,
+    tab_scroll_handle: ScrollHandle,
+    /// Vault tree entries and expanded folder state.
+    vault_entries: Vec<VaultEntry>,
+    expanded_dirs: HashSet<PathBuf>,
+    /// Inline filename editor state in the top header bar.
+    editing_header_tab: Option<String>,
+    header_rename_input: Option<Entity<InputState>>,
+    _header_rename_sub: Option<Subscription>,
+    /// Incremented to replay smooth sidebar reveal animation when toggled open.
+    sidebar_anim_epoch: u64,
+    /// Monotonic counter used to debounce auto-save and session snapshots so
+    /// typing does not thrash the user's SSD.
+    persistence_epoch: u64,
+    status_hint: Option<SharedString>,
+}
+
+impl NotePadApp {
+    pub fn new(cli_paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let config = AppConfig::load();
+        apply_theme(config.theme, window, cx);
+        apply_animations_preference(config.animations_enabled, cx);
+
+        let session_store = SessionStore::default_store();
+        let mut app = Self {
+            focus_handle: cx.focus_handle(),
+            tabs: Vec::new(),
+            active_tab: 0,
+            next_untitled_index: 1,
+            next_tab_seq: 1,
+            config,
+            session_store,
+            tab_scroll_handle: ScrollHandle::new(),
+            vault_entries: Vec::new(),
+            expanded_dirs: HashSet::new(),
+            editing_header_tab: None,
+            header_rename_input: None,
+            _header_rename_sub: None,
+            sidebar_anim_epoch: 0,
+            persistence_epoch: 0,
+            status_hint: None,
+        };
+
+        if app.config.restore_session {
+            app.restore_session(window, cx);
+        }
+
+        for path in cli_paths {
+            app.open_path(path, window, cx);
+        }
+
+        if app.tabs.is_empty() {
+            app.create_new_tab(None, None, None, "", false, window, cx);
+        } else {
+            app.focus_active_editor(window, cx);
+        }
+
+        app.refresh_vault_tree();
+
+        // Flush session cleanly when the window is closed via OS controls / Alt+F4.
+        let view_weak = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |_window, cx| {
+            let _ = view_weak.update(cx, |this, cx| {
+                this.flush_on_exit(cx);
+            });
+            true
+        });
+
+        app
+    }
+
+    fn refresh_vault_tree(&mut self) {
+        let root = self.config.active_vault_dir();
+        self.vault_entries = scan_vault_tree(&root, &self.expanded_dirs);
+    }
+
+    fn next_stable_id(&mut self) -> String {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let seq = self.next_tab_seq;
+        self.next_tab_seq += 1;
+        format!("tab-{nanos}-{seq}")
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_new_tab(
+        &mut self,
+        id: Option<String>,
+        file_path: Option<PathBuf>,
+        custom_title: Option<String>,
+        content: &str,
+        dirty: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let id = id.unwrap_or_else(|| self.next_stable_id());
+        let untitled_index = if file_path.is_none() {
+            let idx = self.next_untitled_index;
+            self.next_untitled_index += 1;
+            Some(idx)
+        } else {
+            None
+        };
+
+        let word_wrap = self.config.word_wrap;
+        let show_line_numbers = self.config.show_line_numbers;
+        let editor = cx.new(|cx| {
+            let mut state = EditorState::new(window, cx)
+                .searchable(true)
+                .soft_wrap(word_wrap)
+                .line_number(show_line_numbers)
+                .placeholder("Start writing...");
+            if !content.is_empty() {
+                state.set_value(content, window, cx);
+            }
+            state
+        });
+
+        let subscription = cx.subscribe(&editor, {
+            let tab_id = id.clone();
+            move |this, _, ev: &InputEvent, cx| match ev {
+                InputEvent::Change => {
+                    this.on_tab_edited(&tab_id, cx);
+                }
+                InputEvent::Focus | InputEvent::Blur => {
+                    if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        tab.refresh_stats(cx);
+                        cx.notify();
+                    }
+                }
+                _ => {}
+            }
+        });
+
+        let observe_subscription = cx.observe(&editor, {
+            let tab_id = id.clone();
+            move |this, _, cx| {
+                if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    let prev = (tab.stats.cursor_line, tab.stats.cursor_col);
+                    tab.refresh_cursor(cx);
+                    if (tab.stats.cursor_line, tab.stats.cursor_col) != prev {
+                        cx.notify();
+                    }
+                }
+            }
+        });
+
+        let mut tab = TabDocument {
+            id,
+            file_path,
+            untitled_index,
+            custom_title,
+            editor,
+            dirty,
+            edit_revision: if dirty { 1 } else { 0 },
+            last_disk_save_revision: 0,
+            persisted_draft_hash: None,
+            stats: Default::default(),
+            _subscription: subscription,
+            _observe_subscription: observe_subscription,
+        };
+        tab.refresh_stats(cx);
+
+        self.tabs.push(tab);
+        let idx = self.tabs.len() - 1;
+        self.active_tab = idx;
+        self.cancel_header_rename();
+        self.focus_active_editor(window, cx);
+        cx.notify();
+        idx
+    }
+
+    fn on_tab_edited(&mut self, tab_id: &str, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+            tab.edit_revision += 1;
+            tab.dirty = true;
+            tab.refresh_stats(cx);
+            self.status_hint = None;
+            self.schedule_debounced_persistence(cx);
+            cx.notify();
+        }
+    }
+
+    fn schedule_debounced_persistence(&mut self, cx: &mut Context<Self>) {
+        self.persistence_epoch = self.persistence_epoch.wrapping_add(1);
+        let epoch = self.persistence_epoch;
+        let delay = Duration::from_millis(self.config.auto_save_delay_ms.max(500));
+
+        cx.spawn(async move |this: WeakEntity<Self>, cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.persistence_epoch == epoch {
+                    this.run_auto_save_and_session_flush(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn run_auto_save_and_session_flush(&mut self, cx: &mut Context<Self>) {
+        if self.config.auto_save {
+            let mut auto_saved_count = 0usize;
+            for tab in &mut self.tabs {
+                if let Some(path) = tab.file_path.clone()
+                    && tab.dirty
+                    && tab.edit_revision != tab.last_disk_save_revision
+                {
+                    let content = tab.text_string(cx);
+                    if atomic_write(&path, content.as_bytes()).is_ok() {
+                        tab.mark_clean_on_disk();
+                        self.session_store.remove_draft(&tab.id);
+                        tab.persisted_draft_hash = None;
+                        auto_saved_count += 1;
+                    }
+                }
+            }
+            if auto_saved_count > 0 {
+                self.status_hint = Some("Auto-saved".into());
+            }
+        }
+
+        if self.config.restore_session {
+            self.persist_session_snapshot(cx);
+        }
+        cx.notify();
+    }
+
+    fn persist_session_snapshot(&mut self, cx: &App) {
+        if !self.config.restore_session {
+            return;
+        }
+        let mut session_tabs = Vec::with_capacity(self.tabs.len());
+        for tab in &mut self.tabs {
+            let (cursor_line, cursor_col) = tab.cursor_position(cx);
+            let needs_draft = tab.dirty || tab.file_path.is_none();
+            let (draft_hash, has_draft) = if needs_draft {
+                let text = tab.text_string(cx);
+                if tab.file_path.is_none()
+                    && !tab.dirty
+                    && text.is_empty()
+                    && tab.custom_title.is_none()
+                {
+                    self.session_store.remove_draft(&tab.id);
+                    tab.persisted_draft_hash = None;
+                    (None, false)
+                } else {
+                    match self.session_store.persist_draft_if_needed(
+                        &tab.id,
+                        &text,
+                        tab.persisted_draft_hash,
+                    ) {
+                        Ok((hash, _)) => {
+                            tab.persisted_draft_hash = Some(hash);
+                            (Some(hash), true)
+                        }
+                        Err(_) => (tab.persisted_draft_hash, false),
+                    }
+                }
+            } else {
+                self.session_store.remove_draft(&tab.id);
+                tab.persisted_draft_hash = None;
+                (None, false)
+            };
+
+            session_tabs.push(SessionTab {
+                id: tab.id.clone(),
+                file_path: tab.file_path.clone(),
+                untitled_index: tab.untitled_index,
+                custom_title: tab.custom_title.clone(),
+                dirty: tab.dirty,
+                cursor_line,
+                cursor_col,
+                draft_hash,
+                has_draft,
+            });
+        }
+
+        let active_tab_id = self.tabs.get(self.active_tab).map(|t| t.id.clone());
+        let manifest = SessionManifest {
+            active_tab_id,
+            next_untitled_index: self.next_untitled_index,
+            tabs: session_tabs,
+        };
+        let _ = self.session_store.save_manifest(&manifest);
+    }
+
+    fn flush_on_exit(&mut self, cx: &mut Context<Self>) {
+        self.run_auto_save_and_session_flush(cx);
+        let _ = self.config.save();
+    }
+
+    fn restore_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(manifest) = self.session_store.load_manifest() else {
+            return;
+        };
+
+        self.next_untitled_index = manifest.next_untitled_index.max(1);
+        let mut restored_active = 0usize;
+
+        for saved in manifest.tabs {
+            let draft_content = if saved.has_draft {
+                self.session_store.load_draft(&saved.id)
+            } else {
+                None
+            };
+
+            let (content, dirty, valid) = if let Some(draft) = draft_content {
+                (draft, saved.dirty, true)
+            } else if let Some(path) = &saved.file_path {
+                match fs::read_to_string(path) {
+                    Ok(disk) => (disk, false, true),
+                    Err(_) => (String::new(), false, false),
+                }
+            } else {
+                (String::new(), false, true)
+            };
+
+            if !valid {
+                continue;
+            }
+
+            let is_active = manifest.active_tab_id.as_deref() == Some(saved.id.as_str());
+            let idx = self.create_new_tab(
+                Some(saved.id),
+                saved.file_path,
+                saved.custom_title,
+                &content,
+                dirty,
+                window,
+                cx,
+            );
+            if let Some(tab) = self.tabs.get_mut(idx) {
+                tab.untitled_index = saved.untitled_index;
+                tab.persisted_draft_hash = saved.draft_hash;
+                tab.set_cursor_position(saved.cursor_line, saved.cursor_col, window, cx);
+                tab.refresh_stats(cx);
+            }
+            if is_active {
+                restored_active = idx;
+            }
+        }
+
+        if !self.tabs.is_empty() {
+            self.active_tab = restored_active.min(self.tabs.len() - 1);
+            self.focus_active_editor(window, cx);
+        }
+    }
+
+    fn active_tab(&self) -> Option<&TabDocument> {
+        self.tabs.get(self.active_tab)
+    }
+
+    fn focus_active_editor(&self, window: &mut Window, cx: &mut App) {
+        if let Some(tab) = self.active_tab() {
+            tab.editor.update(cx, |editor, cx| {
+                editor.focus(window, cx);
+            });
+        }
+    }
+
+    fn switch_to_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index < self.tabs.len() {
+            self.active_tab = index;
+            self.cancel_header_rename();
+            self.persist_session_snapshot(cx);
+            self.focus_active_editor(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn open_files_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Open File".into()),
+        });
+
+        cx.spawn_in(window, async move |this: WeakEntity<Self>, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    for path in paths {
+                        this.open_path(path, window, cx);
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(existing_idx) = self
+            .tabs
+            .iter()
+            .position(|t| t.file_path.as_ref() == Some(&path))
+        {
+            self.switch_to_tab(existing_idx, window, cx);
+            return;
+        }
+
+        match fs::read_to_string(&path) {
+            Ok(content) => {
+                if self.tabs.len() == 1
+                    && self.tabs[0].file_path.is_none()
+                    && !self.tabs[0].dirty
+                    && self.tabs[0].custom_title.is_none()
+                    && self.tabs[0].text_string(cx).is_empty()
+                {
+                    let old_id = self.tabs[0].id.clone();
+                    self.session_store.remove_draft(&old_id);
+                    self.tabs.clear();
+                }
+                self.create_new_tab(None, Some(path.clone()), None, &content, false, window, cx);
+                if self.config.record_saved_file_dir(&path) {
+                    let _ = self.config.save();
+                }
+                self.refresh_vault_tree();
+                self.persist_session_snapshot(cx);
+                let file_name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("file");
+                self.status_hint = Some(format!("Opened {file_name}").into());
+            }
+            Err(err) => {
+                window.push_notification(
+                    format!("Could not open {}: {err}", path.display()),
+                    cx,
+                );
+            }
+        }
+    }
+
+    fn save_tab(
+        &mut self,
+        index: usize,
+        force_prompt: bool,
+        close_after: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.tabs.get(index) else {
+            return;
+        };
+        let existing_path = tab.file_path.clone();
+        let suggested = tab.suggested_save_name();
+        let tab_id = tab.id.clone();
+
+        if let Some(ref path) = existing_path
+            && !force_prompt
+        {
+            if self.write_tab_to_path(&tab_id, path.clone(), window, cx) && close_after {
+                if let Some(ix) = self.tabs.iter().position(|t| t.id == tab_id) {
+                    self.force_close_tab(ix, window, cx);
+                }
+            }
+            return;
+        }
+
+        let initial_dir = existing_path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .filter(|d| d.is_dir())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.config.preferred_save_dir());
+
+        let rx = cx.prompt_for_new_path(&initial_dir, Some(&suggested));
+        cx.spawn_in(window, async move |this: WeakEntity<Self>, cx| {
+            if let Ok(Ok(Some(chosen_path))) = rx.await {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if this.write_tab_to_path(&tab_id, chosen_path, window, cx) && close_after {
+                        if let Some(ix) = this.tabs.iter().position(|t| t.id == tab_id) {
+                            this.force_close_tab(ix, window, cx);
+                        }
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn write_tab_to_path(
+        &mut self,
+        tab_id: &str,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(idx) = self.tabs.iter().position(|t| t.id == tab_id) else {
+            return false;
+        };
+        let content = self.tabs[idx].text_string(cx);
+        match atomic_write(&path, content.as_bytes()) {
+            Ok(()) => {
+                self.tabs[idx].file_path = Some(path.clone());
+                self.tabs[idx].untitled_index = None;
+                self.tabs[idx].custom_title = None;
+                self.tabs[idx].mark_clean_on_disk();
+                self.tabs[idx].persisted_draft_hash = None;
+                self.session_store.remove_draft(tab_id);
+
+                if self.config.record_saved_file_dir(&path) {
+                    let _ = self.config.save();
+                }
+                self.refresh_vault_tree();
+                self.persist_session_snapshot(cx);
+                let file_name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("file");
+                self.status_hint = Some(format!("Saved {file_name}").into());
+                cx.notify();
+                true
+            }
+            Err(err) => {
+                window.push_notification(
+                    format!("Failed to save {}: {err}", path.display()),
+                    cx,
+                );
+                false
+            }
+        }
+    }
+
+    fn request_close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(index) else {
+            return;
+        };
+
+        let is_empty_untitled = tab.file_path.is_none() && tab.text_string(cx).is_empty();
+        if !tab.dirty || is_empty_untitled {
+            self.force_close_tab(index, window, cx);
+            return;
+        }
+
+        let tab_id = tab.id.clone();
+        let title = tab.display_title();
+        let has_path = tab.file_path.is_some();
+        let view = cx.entity().clone();
+
+        window.open_dialog(cx, move |dialog, _, _| {
+            let view_save = view.clone();
+            let view_discard = view.clone();
+            let id_save = tab_id.clone();
+            let id_discard = tab_id.clone();
+
+            dialog
+                .title("Unsaved Changes")
+                .w(px(420.))
+                .centered()
+                .child(
+                    v_flex().gap_2().child(
+                        Label::new(format!(
+                            "Save changes to \"{title}\" before closing?"
+                        )),
+                    ),
+                )
+                .footer(
+                    DialogFooter::new()
+                        .child(
+                            Button::new("cancel-close")
+                                .ghost()
+                                .label("Cancel")
+                                .on_click(|_, window, cx| {
+                                    window.close_dialog(cx);
+                                }),
+                        )
+                        .child(
+                            Button::new("discard-close")
+                                .danger()
+                                .label("Don't Save")
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    view_discard.update(cx, |this, cx| {
+                                        if let Some(ix) =
+                                            this.tabs.iter().position(|t| t.id == id_discard)
+                                        {
+                                            this.force_close_tab(ix, window, cx);
+                                        }
+                                    });
+                                }),
+                        )
+                        .child(
+                            Button::new("save-close")
+                                .primary()
+                                .label(if has_path { "Save" } else { "Save..." })
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    view_save.update(cx, |this, cx| {
+                                        if let Some(ix) =
+                                            this.tabs.iter().position(|t| t.id == id_save)
+                                        {
+                                            this.save_tab(ix, false, true, window, cx);
+                                        }
+                                    });
+                                }),
+                        ),
+                )
+        });
+    }
+
+    fn force_close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        let removed = self.tabs.remove(index);
+        self.session_store.remove_draft(&removed.id);
+        if self.editing_header_tab.as_deref() == Some(removed.id.as_str()) {
+            self.cancel_header_rename();
+        }
+
+        if self.tabs.is_empty() {
+            self.next_untitled_index = 1;
+            self.create_new_tab(None, None, None, "", false, window, cx);
+        } else {
+            if self.active_tab >= self.tabs.len() {
+                self.active_tab = self.tabs.len() - 1;
+            }
+            self.focus_active_editor(window, cx);
+        }
+        self.persist_session_snapshot(cx);
+        cx.notify();
+    }
+
+    fn close_other_tabs(&mut self, keep_index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if keep_index >= self.tabs.len() {
+            return;
+        }
+        let keep_id = self.tabs[keep_index].id.clone();
+        let mut idx = 0;
+        while idx < self.tabs.len() {
+            if self.tabs[idx].id != keep_id && !self.tabs[idx].dirty {
+                let removed = self.tabs.remove(idx);
+                self.session_store.remove_draft(&removed.id);
+            } else {
+                idx += 1;
+            }
+        }
+        self.active_tab = self
+            .tabs
+            .iter()
+            .position(|t| t.id == keep_id)
+            .unwrap_or(0);
+        self.focus_active_editor(window, cx);
+        self.persist_session_snapshot(cx);
+        cx.notify();
+    }
+
+    // --- Inline Header Filename Editing ---
+
+    fn begin_header_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
+        let tab_id = tab.id.clone();
+        let current_title = tab.display_title();
+
+        let input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx);
+            state.set_value(&current_title, window, cx);
+            state.focus(window, cx);
+            state.select_all(window, cx);
+            state
+        });
+
+        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| {
+            match ev {
+                InputEvent::PressEnter { .. } => {
+                    this.commit_header_rename(window, cx);
+                }
+                InputEvent::Blur => {
+                    this.commit_header_rename(window, cx);
+                }
+                _ => {}
+            }
+        });
+
+        self.editing_header_tab = Some(tab_id);
+        self.header_rename_input = Some(input);
+        self._header_rename_sub = Some(sub);
+        cx.notify();
+    }
+
+    fn cancel_header_rename(&mut self) {
+        self.editing_header_tab = None;
+        self.header_rename_input = None;
+        self._header_rename_sub = None;
+    }
+
+    fn commit_header_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab_id) = self.editing_header_tab.take() else {
+            return;
+        };
+        let Some(input) = self.header_rename_input.take() else {
+            self._header_rename_sub = None;
+            return;
+        };
+        self._header_rename_sub = None;
+
+        let new_name = input.read(cx).value().to_string();
+        let trimmed = new_name.trim().to_string();
+        if trimmed.is_empty() {
+            self.focus_active_editor(window, cx);
+            cx.notify();
+            return;
+        }
+
+        let Some(idx) = self.tabs.iter().position(|t| t.id == tab_id) else {
+            return;
+        };
+
+        if let Some(old_path) = self.tabs[idx].file_path.clone() {
+            match rename_entry(&old_path, &trimmed) {
+                Ok(new_path) => {
+                    self.tabs[idx].file_path = Some(new_path.clone());
+                    let display = new_path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or(&trimmed)
+                        .to_string();
+                    self.status_hint = Some(format!("Renamed to {display}").into());
+                    self.refresh_vault_tree();
+                    self.persist_session_snapshot(cx);
+                }
+                Err(err) => {
+                    window.push_notification(format!("Rename failed: {err}"), cx);
+                }
+            }
+        } else {
+            match validate_entry_name(&trimmed) {
+                Ok(clean) => {
+                    self.tabs[idx].custom_title = Some(clean.clone());
+                    self.status_hint = Some(format!("Named {clean}").into());
+                    self.persist_session_snapshot(cx);
+                }
+                Err(err) => {
+                    window.push_notification(format!("Invalid name: {err}"), cx);
+                }
+            }
+        }
+
+        self.focus_active_editor(window, cx);
+        cx.notify();
+    }
+
+    // --- Vault Actions ---
+
+    fn pick_vault_dir(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Select Vault Folder".into()),
+        });
+
+        cx.spawn_in(window, async move |this: WeakEntity<Self>, cx| {
+            if let Ok(Ok(Some(mut dirs))) = rx.await
+                && let Some(dir) = dirs.pop()
+                && dir.is_dir()
+            {
+                let _ = this.update(cx, |this, cx| {
+                    this.config.vault_dir = Some(dir.clone());
+                    if this.config.default_save_dir.is_none() {
+                        this.config.default_save_dir = Some(dir);
+                    }
+                    this.expanded_dirs.clear();
+                    this.refresh_vault_tree();
+                    let _ = this.config.save();
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn create_note_in_dir(&mut self, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        match create_unique_note_file(&dir, "Note") {
+            Ok(path) => {
+                self.expanded_dirs.insert(dir);
+                self.open_path(path, window, cx);
+                self.refresh_vault_tree();
+                cx.notify();
+            }
+            Err(err) => {
+                window.push_notification(format!("Could not create note: {err}"), cx);
+            }
+        }
+    }
+
+    fn prompt_new_folder(&mut self, parent_dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Folder name"));
+        let initial_focus = Cell::new(true);
+        let view = cx.entity().clone();
+
+        window.open_dialog(cx, move |dialog, window, cx| {
+            if initial_focus.replace(false) {
+                input.focus_handle(cx).focus(window, cx);
+            }
+            let input_ok = input.clone();
+            let parent_ok = parent_dir.clone();
+            let view_ok = view.clone();
+
+            dialog
+                .title("New Folder")
+                .w(px(380.))
+                .centered()
+                .child(Input::new(&input))
+                .footer(
+                    DialogFooter::new()
+                        .child(
+                            Button::new("cancel-mkdir")
+                                .ghost()
+                                .label("Cancel")
+                                .on_click(|_, window, cx| {
+                                    window.close_dialog(cx);
+                                }),
+                        )
+                        .child(
+                            Button::new("confirm-mkdir")
+                                .primary()
+                                .label("Create")
+                                .on_click(move |_, window, cx| {
+                                    let raw = input_ok.read(cx).value().to_string();
+                                    match validate_entry_name(&raw) {
+                                        Ok(clean) => {
+                                            let target = parent_ok.join(&clean);
+                                            if let Err(err) = fs::create_dir_all(&target) {
+                                                window.push_notification(
+                                                    format!("Failed to create folder: {err}"),
+                                                    cx,
+                                                );
+                                                return;
+                                            }
+                                            window.close_dialog(cx);
+                                            view_ok.update(cx, |this, cx| {
+                                                this.expanded_dirs.insert(parent_ok.clone());
+                                                this.expanded_dirs.insert(target);
+                                                this.refresh_vault_tree();
+                                                cx.notify();
+                                            });
+                                        }
+                                        Err(err) => {
+                                            window.push_notification(err.to_string(), cx);
+                                        }
+                                    }
+                                }),
+                        ),
+                )
+        });
+    }
+
+    fn prompt_rename_vault_entry(
+        &mut self,
+        target_path: PathBuf,
+        is_dir: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current_name = target_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_string();
+        let input = cx.new(|cx| {
+            let mut s = InputState::new(window, cx);
+            s.set_value(&current_name, window, cx);
+            s.select_all(window, cx);
+            s
+        });
+        let initial_focus = Cell::new(true);
+        let view = cx.entity().clone();
+
+        window.open_dialog(cx, move |dialog, window, cx| {
+            if initial_focus.replace(false) {
+                input.focus_handle(cx).focus(window, cx);
+            }
+            let input_ok = input.clone();
+            let old_ok = target_path.clone();
+            let view_ok = view.clone();
+
+            dialog
+                .title(if is_dir { "Rename Folder" } else { "Rename Note" })
+                .w(px(380.))
+                .centered()
+                .child(Input::new(&input))
+                .footer(
+                    DialogFooter::new()
+                        .child(
+                            Button::new("cancel-rn")
+                                .ghost()
+                                .label("Cancel")
+                                .on_click(|_, window, cx| {
+                                    window.close_dialog(cx);
+                                }),
+                        )
+                        .child(
+                            Button::new("confirm-rn")
+                                .primary()
+                                .label("Rename")
+                                .on_click(move |_, window, cx| {
+                                    let raw = input_ok.read(cx).value().to_string();
+                                    match rename_entry(&old_ok, &raw) {
+                                        Ok(new_path) => {
+                                            window.close_dialog(cx);
+                                            view_ok.update(cx, |this, cx| {
+                                                this.retarget_paths_after_rename(
+                                                    &old_ok, &new_path, is_dir, cx,
+                                                );
+                                            });
+                                        }
+                                        Err(err) => {
+                                            window.push_notification(err.to_string(), cx);
+                                        }
+                                    }
+                                }),
+                        ),
+                )
+        });
+    }
+
+    fn retarget_paths_after_rename(
+        &mut self,
+        old_path: &Path,
+        new_path: &Path,
+        is_dir: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if is_dir {
+            for tab in &mut self.tabs {
+                if let Some(p) = &tab.file_path
+                    && let Ok(rel) = p.strip_prefix(old_path)
+                {
+                    tab.file_path = Some(new_path.join(rel));
+                }
+            }
+            if self.expanded_dirs.remove(old_path) {
+                self.expanded_dirs.insert(new_path.to_path_buf());
+            }
+        } else {
+            for tab in &mut self.tabs {
+                if tab.file_path.as_deref() == Some(old_path) {
+                    tab.file_path = Some(new_path.to_path_buf());
+                }
+            }
+        }
+        self.refresh_vault_tree();
+        self.persist_session_snapshot(cx);
+        cx.notify();
+    }
+
+    fn prompt_delete_vault_entry(
+        &mut self,
+        target_path: PathBuf,
+        is_dir: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = target_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("item")
+            .to_string();
+        let view = cx.entity().clone();
+
+        window.open_dialog(cx, move |dialog, _, _| {
+            let path_del = target_path.clone();
+            let view_del = view.clone();
+            dialog
+                .title(if is_dir { "Delete Folder" } else { "Delete Note" })
+                .w(px(400.))
+                .centered()
+                .child(Label::new(if is_dir {
+                    format!("Delete folder \"{name}\" and all files inside it?")
+                } else {
+                    format!("Delete \"{name}\" permanently from disk?")
+                }))
+                .footer(
+                    DialogFooter::new()
+                        .child(
+                            Button::new("cancel-del")
+                                .ghost()
+                                .label("Cancel")
+                                .on_click(|_, window, cx| {
+                                    window.close_dialog(cx);
+                                }),
+                        )
+                        .child(
+                            Button::new("confirm-del")
+                                .danger()
+                                .label("Delete")
+                                .on_click(move |_, window, cx| {
+                                    let res = if is_dir {
+                                        fs::remove_dir_all(&path_del)
+                                    } else {
+                                        fs::remove_file(&path_del)
+                                    };
+                                    match res {
+                                        Ok(()) => {
+                                            window.close_dialog(cx);
+                                            view_del.update(cx, |this, cx| {
+                                                // Close tabs backed by deleted path(s).
+                                                let mut ix = 0;
+                                                while ix < this.tabs.len() {
+                                                    let matches = this.tabs[ix]
+                                                        .file_path
+                                                        .as_ref()
+                                                        .is_some_and(|p| {
+                                                            if is_dir {
+                                                                p.starts_with(&path_del)
+                                                            } else {
+                                                                p == &path_del
+                                                            }
+                                                        });
+                                                    if matches {
+                                                        this.force_close_tab(ix, window, cx);
+                                                    } else {
+                                                        ix += 1;
+                                                    }
+                                                }
+                                                this.refresh_vault_tree();
+                                                cx.notify();
+                                            });
+                                        }
+                                        Err(err) => {
+                                            window.push_notification(
+                                                format!("Delete failed: {err}"),
+                                                cx,
+                                            );
+                                        }
+                                    }
+                                }),
+                        ),
+                )
+        });
+    }
+
+    // --- Toggles & Config ---
+
+    fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.config.sidebar_open = !self.config.sidebar_open;
+        if self.config.sidebar_open {
+            self.sidebar_anim_epoch = self.sidebar_anim_epoch.wrapping_add(1);
+            self.refresh_vault_tree();
+        }
+        let _ = self.config.save();
+        cx.notify();
+    }
+
+    fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.config.theme = match self.config.theme {
+            AppThemeMode::Dark => AppThemeMode::Light,
+            AppThemeMode::Light => AppThemeMode::Dark,
+        };
+        apply_theme(self.config.theme, window, cx);
+        let _ = self.config.save();
+        cx.notify();
+    }
+
+    fn set_theme(&mut self, mode: AppThemeMode, window: &mut Window, cx: &mut Context<Self>) {
+        if self.config.theme != mode {
+            self.config.theme = mode;
+            apply_theme(mode, window, cx);
+            let _ = self.config.save();
+            cx.notify();
+        }
+    }
+
+    fn set_animations_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.config.animations_enabled != enabled {
+            self.config.animations_enabled = enabled;
+            apply_animations_preference(enabled, cx);
+            let _ = self.config.save();
+            cx.notify();
+        }
+    }
+
+    fn toggle_word_wrap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.config.word_wrap = !self.config.word_wrap;
+        for tab in &self.tabs {
+            tab.apply_editor_config(&self.config, window, cx);
+        }
+        let _ = self.config.save();
+        cx.notify();
+    }
+
+    fn toggle_line_numbers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.config.show_line_numbers = !self.config.show_line_numbers;
+        for tab in &self.tabs {
+            tab.apply_editor_config(&self.config, window, cx);
+        }
+        let _ = self.config.save();
+        cx.notify();
+    }
+
+    fn adjust_font_size(&mut self, delta: f32, cx: &mut Context<Self>) {
+        self.config.font_size = (self.config.font_size + delta).clamp(12.0, 28.0);
+        let _ = self.config.save();
+        cx.notify();
+    }
+
+    fn pick_default_save_dir(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Select Default Save Folder".into()),
+        });
+
+        cx.spawn_in(window, async move |this: WeakEntity<Self>, cx| {
+            if let Ok(Ok(Some(mut dirs))) = rx.await
+                && let Some(dir) = dirs.pop()
+                && dir.is_dir()
+            {
+                let _ = this.update(cx, |this, cx| {
+                    this.config.default_save_dir = Some(dir);
+                    this.refresh_vault_tree();
+                    let _ = this.config.save();
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn open_settings_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let app_entity = cx.entity().clone();
+        let settings_view = cx.new(|cx| SettingsView::new(app_entity, cx));
+        window.open_sheet(cx, move |sheet, _, _| {
+            sheet
+                .title("Preferences")
+                .size(px(440.))
+                .child(settings_view.clone())
+        });
+    }
+
+    fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let vault_root = self.config.active_vault_dir();
+        let vault_label = vault_root
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("Vault")
+            .to_string();
+        let active_file_path = self.active_tab().and_then(|t| t.file_path.clone());
+        let animations_on = self.config.animations_enabled;
+        let view_ctx = cx.entity().clone();
+
+        let sidebar = v_flex()
+            .w(px(248.))
+            .flex_shrink_0()
+            .h_full()
+            .bg(theme.sidebar)
+            .border_r_1()
+            .border_color(theme.sidebar_border)
+            .text_color(theme.sidebar_foreground)
+            // Vault Header + Vault Actions
+            .child(
+                h_flex()
+                    .h(px(40.))
+                    .px_3()
+                    .border_b_1()
+                    .border_color(theme.sidebar_border)
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        h_flex()
+                            .id("vault-switcher")
+                            .gap_2()
+                            .items_center()
+                            .min_w_0()
+                            .flex_1()
+                            .px_1p5()
+                            .py_1()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme.sidebar_accent))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.pick_vault_dir(window, cx);
+                            }))
+                            .child(
+                                Icon::new(IconName::FolderOpen)
+                                    .size(px(16.))
+                                    .text_color(theme.muted_foreground),
+                            )
+                            .child(
+                                Label::new(vault_label)
+                                    .text_sm()
+                                    .font_semibold()
+                                    .text_color(theme.sidebar_foreground)
+                                    .truncate(),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_0p5()
+                            .items_center()
+                            .child(
+                                Button::new("vault-new-note")
+                                    .ghost()
+                                    .small()
+                                    .icon(Icon::from(LucideIcon::FilePlus).size(px(16.)))
+                                    .tooltip("New Note in Vault")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        let dir = this.config.active_vault_dir();
+                                        this.create_note_in_dir(dir, window, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("vault-new-folder")
+                                    .ghost()
+                                    .small()
+                                    .icon(Icon::from(LucideIcon::FolderPlus).size(px(16.)))
+                                    .tooltip("New Folder in Vault")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        let dir = this.config.active_vault_dir();
+                                        this.prompt_new_folder(dir, window, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("vault-refresh")
+                                    .ghost()
+                                    .small()
+                                    .icon(Icon::new(IconName::RefreshCw).size(px(15.)))
+                                    .tooltip("Refresh Vault")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.refresh_vault_tree();
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            // Scrollable Vault Tree
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .px_2()
+                    .py_2()
+                    .child(
+                        v_flex()
+                            .gap_0p5()
+                            .when(self.vault_entries.is_empty(), |this| {
+                                this.child(
+                                    v_flex()
+                                        .gap_2()
+                                        .px_3()
+                                        .py_4()
+                                        .child(
+                                            Label::new("This vault folder has no notes yet.")
+                                                .text_xs()
+                                                .text_color(theme.muted_foreground),
+                                        )
+                                        .child(
+                                            Button::new("empty-new-note")
+                                                .small()
+                                                .secondary()
+                                                .icon(
+                                                    Icon::from(LucideIcon::FilePlus)
+                                                        .size(px(15.)),
+                                                )
+                                                .label("Create First Note")
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    let dir = this.config.active_vault_dir();
+                                                    this.create_note_in_dir(dir, window, cx);
+                                                })),
+                                        ),
+                                )
+                            })
+                            .children(self.vault_entries.iter().enumerate().map(|(ix, entry)| {
+                                let path = entry.path.clone();
+                                let is_dir = entry.is_dir;
+                                let expanded = entry.expanded;
+                                let indent = px(8.0 + (entry.depth as f32) * 14.0);
+                                let is_active = !is_dir
+                                    && active_file_path.as_ref().is_some_and(|p| p == &path);
+                                let view_menu = view_ctx.clone();
+                                let path_menu = path.clone();
+
+                                h_flex()
+                                    .id(("vault-entry", ix))
+                                    .w_full()
+                                    .h(px(32.))
+                                    .pl(indent)
+                                    .pr_2()
+                                    .gap_2()
+                                    .items_center()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .when(is_active, |this| {
+                                        this.bg(theme.sidebar_accent)
+                                            .text_color(theme.sidebar_accent_foreground)
+                                            .font_medium()
+                                    })
+                                    .when(!is_active, |this| {
+                                        this.hover(|s| s.bg(theme.sidebar_accent.opacity(0.65)))
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if is_dir {
+                                            if !this.expanded_dirs.remove(&path) {
+                                                this.expanded_dirs.insert(path.clone());
+                                            }
+                                            this.refresh_vault_tree();
+                                            cx.notify();
+                                        } else {
+                                            this.open_path(path.clone(), window, cx);
+                                        }
+                                    }))
+                                    .context_menu(move |menu, _, _| {
+                                        let v1 = view_menu.clone();
+                                        let v2 = view_menu.clone();
+                                        let v3 = view_menu.clone();
+                                        let v4 = view_menu.clone();
+                                        let p1 = path_menu.clone();
+                                        let p2 = path_menu.clone();
+                                        let p3 = path_menu.clone();
+                                        let p4 = path_menu.clone();
+
+                                        if is_dir {
+                                            menu.item(
+                                                PopupMenuItem::new("New Note Here").on_click(
+                                                    move |_, window, cx| {
+                                                        v1.update(cx, |this, cx| {
+                                                            this.create_note_in_dir(
+                                                                p1.clone(),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        });
+                                                    },
+                                                ),
+                                            )
+                                            .item(
+                                                PopupMenuItem::new("New Subfolder...").on_click(
+                                                    move |_, window, cx| {
+                                                        v2.update(cx, |this, cx| {
+                                                            this.prompt_new_folder(
+                                                                p2.clone(),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        });
+                                                    },
+                                                ),
+                                            )
+                                            .separator()
+                                            .item(PopupMenuItem::new("Rename...").on_click(
+                                                move |_, window, cx| {
+                                                    v3.update(cx, |this, cx| {
+                                                        this.prompt_rename_vault_entry(
+                                                            p3.clone(),
+                                                            true,
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    });
+                                                },
+                                            ))
+                                            .item(PopupMenuItem::new("Delete").on_click(
+                                                move |_, window, cx| {
+                                                    v4.update(cx, |this, cx| {
+                                                        this.prompt_delete_vault_entry(
+                                                            p4.clone(),
+                                                            true,
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    });
+                                                },
+                                            ))
+                                        } else {
+                                            menu.item(PopupMenuItem::new("Open").on_click(
+                                                move |_, window, cx| {
+                                                    v1.update(cx, |this, cx| {
+                                                        this.open_path(p1.clone(), window, cx);
+                                                    });
+                                                },
+                                            ))
+                                            .item(PopupMenuItem::new("Rename...").on_click(
+                                                move |_, window, cx| {
+                                                    v2.update(cx, |this, cx| {
+                                                        this.prompt_rename_vault_entry(
+                                                            p2.clone(),
+                                                            false,
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    });
+                                                },
+                                            ))
+                                            .separator()
+                                            .item(PopupMenuItem::new("Delete").on_click(
+                                                move |_, window, cx| {
+                                                    v3.update(cx, |this, cx| {
+                                                        this.prompt_delete_vault_entry(
+                                                            p3.clone(),
+                                                            false,
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    });
+                                                },
+                                            ))
+                                        }
+                                    })
+                                    .when(is_dir, |this| {
+                                        this.child(
+                                            Icon::new(if expanded {
+                                                IconName::ChevronDown
+                                            } else {
+                                                IconName::ChevronRight
+                                            })
+                                            .size(px(14.))
+                                            .text_color(theme.muted_foreground),
+                                        )
+                                        .child(
+                                            Icon::new(if expanded {
+                                                IconName::FolderOpen
+                                            } else {
+                                                IconName::Folder
+                                            })
+                                            .size(px(15.))
+                                            .text_color(theme.muted_foreground),
+                                        )
+                                    })
+                                    .when(!is_dir, |this| {
+                                        this.child(
+                                            Icon::new(IconName::FileText)
+                                                .size(px(15.))
+                                                .text_color(if is_active {
+                                                    theme.foreground
+                                                } else {
+                                                    theme.muted_foreground
+                                                }),
+                                        )
+                                    })
+                                    .child(
+                                        Label::new(entry.name.clone())
+                                            .text_sm()
+                                            .text_color(if is_active || is_dir {
+                                                theme.foreground
+                                            } else {
+                                                theme.sidebar_foreground
+                                            })
+                                            .truncate(),
+                                    )
+                            })),
+                    ),
+            )
+            // Bottom pinned Settings & Switch Vault footer
+            .child(
+                div()
+                    .p_2()
+                    .border_t_1()
+                    .border_color(theme.sidebar_border)
+                    .child(
+                        h_flex()
+                            .id("sb-settings")
+                            .w_full()
+                            .h(px(36.))
+                            .px_2p5()
+                            .gap_2p5()
+                            .items_center()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme.sidebar_accent))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_settings_sheet(window, cx);
+                            }))
+                            .child(
+                                Icon::new(IconName::Settings)
+                                    .size(px(16.))
+                                    .text_color(theme.muted_foreground),
+                            )
+                            .child(Label::new("Settings").text_sm().font_medium()),
+                    ),
+            );
+
+        if animations_on {
+            sidebar
+                .with_animation(
+                    ("sidebar-reveal", self.sidebar_anim_epoch),
+                    Animation::new(Duration::from_millis(160)).with_easing(ease_out_cubic),
+                    |this, delta| this.opacity(0.35 + 0.65 * delta),
+                )
+                .into_any_element()
+        } else {
+            sidebar.into_any_element()
+        }
+    }
+}
+
+fn hex_color(hex: u32) -> Hsla {
+    rgb(hex).into()
+}
+
+fn apply_animations_preference(enabled: bool, cx: &mut App) {
+    let pref = if enabled {
+        ReduceMotionPreference::Allow
+    } else {
+        ReduceMotionPreference::Reduce
+    };
+    set_reduce_motion_preference(pref, cx);
+}
+
+fn apply_theme(mode: AppThemeMode, window: &mut Window, cx: &mut App) {
+    let target = match mode {
+        AppThemeMode::Light => ThemeMode::Light,
+        AppThemeMode::Dark => ThemeMode::Dark,
+    };
+    Theme::change(target, Some(window), cx);
+
+    Theme::update(cx, |theme| {
+        theme.radius = px(8.);
+        theme.radius_lg = px(12.);
+        theme.window_radius = px(12.);
+
+        match mode {
+            AppThemeMode::Light => {
+                theme.colors.background = hex_color(0xffffff);
+                theme.colors.foreground = hex_color(0x18181b);
+                theme.colors.muted = hex_color(0xf4f4f6);
+                theme.colors.muted_foreground = hex_color(0x71717a);
+                theme.colors.border = hex_color(0xe4e5ea);
+                theme.colors.window_border = hex_color(0xd4d6de);
+                theme.colors.title_bar = hex_color(0xf8f8fa);
+                theme.colors.title_bar_border = hex_color(0xe4e5ea);
+                theme.colors.tab_bar = hex_color(0xf4f4f6);
+                theme.colors.tab = hex_color(0xf4f4f6);
+                theme.colors.tab_foreground = hex_color(0x52525b);
+                theme.colors.tab_active = hex_color(0xffffff);
+                theme.colors.tab_active_foreground = hex_color(0x18181b);
+                theme.colors.sidebar = hex_color(0xf3f4f6);
+                theme.colors.sidebar_foreground = hex_color(0x27272a);
+                theme.colors.sidebar_border = hex_color(0xe4e5ea);
+                theme.colors.sidebar_accent = hex_color(0xe5e7eb);
+                theme.colors.sidebar_accent_foreground = hex_color(0x18181b);
+                theme.colors.secondary = hex_color(0xf1f2f5);
+                theme.colors.secondary_hover = hex_color(0xe6e8ee);
+                theme.colors.secondary_foreground = hex_color(0x27272a);
+                theme.colors.accent = hex_color(0xecedf1);
+                theme.colors.accent_foreground = hex_color(0x18181b);
+                theme.colors.primary = hex_color(0x2563eb);
+                theme.colors.primary_hover = hex_color(0x1d4ed8);
+                theme.colors.primary_foreground = hex_color(0xffffff);
+            }
+            // Neutral charcoal-grey palette with zero midnight-blue tint.
+            AppThemeMode::Dark => {
+                theme.colors.background = hex_color(0x1e1e1e);
+                theme.colors.foreground = hex_color(0xe5e5e5);
+                theme.colors.muted = hex_color(0x252525);
+                theme.colors.muted_foreground = hex_color(0x909090);
+                theme.colors.border = hex_color(0x2e2e2e);
+                theme.colors.window_border = hex_color(0x3a3a3a);
+                theme.colors.title_bar = hex_color(0x161616);
+                theme.colors.title_bar_border = hex_color(0x292929);
+                theme.colors.tab_bar = hex_color(0x181818);
+                theme.colors.tab = hex_color(0x181818);
+                theme.colors.tab_foreground = hex_color(0x969696);
+                theme.colors.tab_active = hex_color(0x1e1e1e);
+                theme.colors.tab_active_foreground = hex_color(0xeeeeee);
+                theme.colors.sidebar = hex_color(0x171717);
+                theme.colors.sidebar_foreground = hex_color(0xd4d4d4);
+                theme.colors.sidebar_border = hex_color(0x282828);
+                theme.colors.sidebar_accent = hex_color(0x272727);
+                theme.colors.sidebar_accent_foreground = hex_color(0xf2f2f2);
+                theme.colors.secondary = hex_color(0x262626);
+                theme.colors.secondary_hover = hex_color(0x323232);
+                theme.colors.secondary_foreground = hex_color(0xe5e5e5);
+                theme.colors.accent = hex_color(0x2a2a2a);
+                theme.colors.accent_foreground = hex_color(0xf0f0f0);
+                theme.colors.primary = hex_color(0xd4d4d4);
+                theme.colors.primary_hover = hex_color(0xe5e5e5);
+                theme.colors.primary_foreground = hex_color(0x171717);
+                theme.colors.switch = hex_color(0x4a4a4a);
+                theme.colors.switch_thumb = hex_color(0xf5f5f5);
+            }
+        }
+    });
+}
+
+struct SettingsView {
+    app: Entity<NotePadApp>,
+    _observe: Subscription,
+}
+
+impl SettingsView {
+    fn new(app: Entity<NotePadApp>, cx: &mut Context<Self>) -> Self {
+        let _observe = cx.observe(&app, |_, _, cx| cx.notify());
+        Self { app, _observe }
+    }
+}
+
+impl Render for SettingsView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = self.app.clone();
+        let cfg = view.read(cx).config.clone();
+        let effective_dir = cfg.preferred_save_dir();
+        let vault_dir_label = cfg.active_vault_dir().display().to_string();
+        let default_dir_label = cfg
+            .default_save_dir
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "System Default (Documents)".to_string());
+        let last_dir_label = cfg
+            .last_save_dir
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "None yet".to_string());
+
+        let view_light = view.clone();
+        let view_dark = view.clone();
+        let view_wrap = view.clone();
+        let view_lines = view.clone();
+        let view_mono = view.clone();
+        let view_anim = view.clone();
+        let view_zoom_out = view.clone();
+        let view_zoom_in = view.clone();
+        let view_pick_vault = view.clone();
+        let view_pick_dir = view.clone();
+        let view_clear_dir = view.clone();
+        let view_remember = view.clone();
+        let view_autosave = view.clone();
+        let view_restore = view.clone();
+        let view_d1 = view.clone();
+        let view_d2 = view.clone();
+        let view_d3 = view;
+
+        v_flex()
+            .gap_5()
+            .pb_6()
+            .child(settings_section(
+                "Appearance & Accessibility",
+                v_flex()
+                    .gap_3()
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .items_center()
+                            .child(Label::new("Theme").text_sm())
+                            .child(
+                                h_flex()
+                                    .gap_1p5()
+                                    .child(
+                                        Button::new("theme-light")
+                                            .small()
+                                            .with_variant(if cfg.theme == AppThemeMode::Light {
+                                                gpui_kit::component::button::ButtonVariant::Primary
+                                            } else {
+                                                gpui_kit::component::button::ButtonVariant::Secondary
+                                            })
+                                            .icon(IconName::Sun)
+                                            .label("Light")
+                                            .on_click(move |_, window, cx| {
+                                                view_light.update(cx, |this, cx| {
+                                                    this.set_theme(
+                                                        AppThemeMode::Light,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                });
+                                            }),
+                                    )
+                                    .child(
+                                        Button::new("theme-dark")
+                                            .small()
+                                            .with_variant(if cfg.theme == AppThemeMode::Dark {
+                                                gpui_kit::component::button::ButtonVariant::Primary
+                                            } else {
+                                                gpui_kit::component::button::ButtonVariant::Secondary
+                                            })
+                                            .icon(IconName::Moon)
+                                            .label("Dark")
+                                            .on_click(move |_, window, cx| {
+                                                view_dark.update(cx, |this, cx| {
+                                                    this.set_theme(
+                                                        AppThemeMode::Dark,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                });
+                                            }),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .items_center()
+                            .child(
+                                v_flex()
+                                    .child(Label::new("Animations").text_sm())
+                                    .child(
+                                        Label::new("Disable for reduced-motion accessibility")
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground),
+                                    ),
+                            )
+                            .child(
+                                Switch::new("setting-animations")
+                                    .checked(cfg.animations_enabled)
+                                    .on_change(move |checked, _, cx| {
+                                        view_anim.update(cx, |this, cx| {
+                                            this.set_animations_enabled(*checked, cx);
+                                        });
+                                    }),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .items_center()
+                            .child(Label::new("Font Size").text_sm())
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(
+                                        Button::new("font-minus")
+                                            .small()
+                                            .secondary()
+                                            .icon(IconName::Minus)
+                                            .on_click(move |_, _, cx| {
+                                                view_zoom_out.update(cx, |this, cx| {
+                                                    this.adjust_font_size(-1.0, cx);
+                                                });
+                                            }),
+                                    )
+                                    .child(Label::new(format!("{:.0} px", cfg.font_size)).text_sm())
+                                    .child(
+                                        Button::new("font-plus")
+                                            .small()
+                                            .secondary()
+                                            .icon(IconName::Plus)
+                                            .on_click(move |_, _, cx| {
+                                                view_zoom_in.update(cx, |this, cx| {
+                                                    this.adjust_font_size(1.0, cx);
+                                                });
+                                            }),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .items_center()
+                            .child(Label::new("Monospace Font").text_sm())
+                            .child(
+                                Switch::new("setting-mono")
+                                    .checked(cfg.monospace_font)
+                                    .on_change(move |checked, _, cx| {
+                                        view_mono.update(cx, |this, cx| {
+                                            this.config.monospace_font = *checked;
+                                            let _ = this.config.save();
+                                            cx.notify();
+                                        });
+                                    }),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .items_center()
+                            .child(Label::new("Word Wrap").text_sm())
+                            .child(
+                                Switch::new("setting-wrap")
+                                    .checked(cfg.word_wrap)
+                                    .on_change(move |_, window, cx| {
+                                        view_wrap.update(cx, |this, cx| {
+                                            this.toggle_word_wrap(window, cx);
+                                        });
+                                    }),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .items_center()
+                            .child(Label::new("Line Numbers").text_sm())
+                            .child(
+                                Switch::new("setting-line-numbers")
+                                    .checked(cfg.show_line_numbers)
+                                    .on_change(move |_, window, cx| {
+                                        view_lines.update(cx, |this, cx| {
+                                            this.toggle_line_numbers(window, cx);
+                                        });
+                                    }),
+                            ),
+                    ),
+            ))
+            .child(settings_section(
+                "Vault & Save Folder",
+                v_flex()
+                    .gap_3()
+                    .child(
+                        v_flex()
+                            .gap_1p5()
+                            .child(Label::new("Notes Vault Folder").text_sm())
+                            .child(
+                                div()
+                                    .px_3()
+                                    .py_2()
+                                    .rounded_md()
+                                    .bg(cx.theme().secondary)
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(vault_dir_label),
+                            )
+                            .child(
+                                h_flex().pt_1().child(
+                                    Button::new("choose-vault-dir")
+                                        .small()
+                                        .secondary()
+                                        .icon(IconName::FolderOpen)
+                                        .label("Change Vault...")
+                                        .on_click(move |_, window, cx| {
+                                            view_pick_vault.update(cx, |this, cx| {
+                                                this.pick_vault_dir(window, cx);
+                                            });
+                                        }),
+                                ),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .gap_1p5()
+                            .child(Label::new("Default Save Location").text_sm())
+                            .child(
+                                div()
+                                    .px_3()
+                                    .py_2()
+                                    .rounded_md()
+                                    .bg(cx.theme().secondary)
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(default_dir_label),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .pt_1()
+                                    .child(
+                                        Button::new("choose-default-dir")
+                                            .small()
+                                            .secondary()
+                                            .icon(IconName::FolderOpen)
+                                            .label("Choose Folder...")
+                                            .on_click(move |_, window, cx| {
+                                                view_pick_dir.update(cx, |this, cx| {
+                                                    this.pick_default_save_dir(window, cx);
+                                                });
+                                            }),
+                                    )
+                                    .when(cfg.default_save_dir.is_some(), |this| {
+                                        this.child(
+                                            Button::new("reset-default-dir")
+                                                .small()
+                                                .ghost()
+                                                .label("Reset")
+                                                .on_click(move |_, _, cx| {
+                                                    view_clear_dir.update(cx, |this, cx| {
+                                                        this.config.default_save_dir = None;
+                                                        this.refresh_vault_tree();
+                                                        let _ = this.config.save();
+                                                        cx.notify();
+                                                    });
+                                                }),
+                                        )
+                                    }),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .items_center()
+                            .child(
+                                v_flex()
+                                    .child(Label::new("Remember Last Folder").text_sm())
+                                    .child(
+                                        Label::new("Next save opens last used folder")
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground),
+                                    ),
+                            )
+                            .child(
+                                Switch::new("setting-remember-dir")
+                                    .checked(cfg.remember_last_save_dir)
+                                    .on_change(move |checked, _, cx| {
+                                        view_remember.update(cx, |this, cx| {
+                                            this.config.remember_last_save_dir = *checked;
+                                            let _ = this.config.save();
+                                            cx.notify();
+                                        });
+                                    }),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .child(
+                                Label::new(format!("Last saved folder: {last_dir_label}"))
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground),
+                            )
+                            .child(
+                                Label::new(format!(
+                                    "Next save defaults to: {}",
+                                    effective_dir.display()
+                                ))
+                                .text_xs()
+                                .text_color(cx.theme().foreground),
+                            ),
+                    ),
+            ))
+            .child(settings_section(
+                "Auto-Save & Session",
+                v_flex()
+                    .gap_3()
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .items_center()
+                            .child(
+                                v_flex()
+                                    .child(Label::new("Auto-Save Files").text_sm())
+                                    .child(
+                                        Label::new("Debounced writes protect SSD")
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground),
+                                    ),
+                            )
+                            .child(
+                                Switch::new("setting-autosave")
+                                    .checked(cfg.auto_save)
+                                    .on_change(move |checked, _, cx| {
+                                        view_autosave.update(cx, |this, cx| {
+                                            this.config.auto_save = *checked;
+                                            let _ = this.config.save();
+                                            cx.notify();
+                                        });
+                                    }),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .items_center()
+                            .child(Label::new("Idle Write Delay").text_sm())
+                            .child(
+                                h_flex()
+                                    .gap_1p5()
+                                    .child(delay_btn(
+                                        "delay-1500",
+                                        "1.5s",
+                                        1500,
+                                        cfg.auto_save_delay_ms,
+                                        view_d1,
+                                    ))
+                                    .child(delay_btn(
+                                        "delay-2500",
+                                        "2.5s",
+                                        2500,
+                                        cfg.auto_save_delay_ms,
+                                        view_d2,
+                                    ))
+                                    .child(delay_btn(
+                                        "delay-5000",
+                                        "5s",
+                                        5000,
+                                        cfg.auto_save_delay_ms,
+                                        view_d3,
+                                    )),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .items_center()
+                            .child(
+                                v_flex()
+                                    .child(Label::new("Restore Session").text_sm())
+                                    .child(
+                                        Label::new("Keep open tabs & drafts across restarts")
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground),
+                                    ),
+                            )
+                            .child(
+                                Switch::new("setting-restore")
+                                    .checked(cfg.restore_session)
+                                    .on_change(move |checked, _, cx| {
+                                        view_restore.update(cx, |this, cx| {
+                                            this.config.restore_session = *checked;
+                                            if !*checked {
+                                                this.session_store.clear();
+                                            } else {
+                                                this.persist_session_snapshot(cx);
+                                            }
+                                            let _ = this.config.save();
+                                            cx.notify();
+                                        });
+                                    }),
+                            ),
+                    ),
+            ))
+    }
+}
+
+fn settings_section(title: &str, content: impl IntoElement) -> impl IntoElement {
+    v_flex()
+        .gap_2p5()
+        .child(Label::new(title.to_string()).text_sm().font_semibold())
+        .child(content)
+}
+
+fn delay_btn(
+    id: &'static str,
+    label: &'static str,
+    ms: u64,
+    current_ms: u64,
+    view: Entity<NotePadApp>,
+) -> impl IntoElement {
+    let active = current_ms == ms;
+    Button::new(id)
+        .small()
+        .with_variant(if active {
+            gpui_kit::component::button::ButtonVariant::Primary
+        } else {
+            gpui_kit::component::button::ButtonVariant::Secondary
+        })
+        .label(label)
+        .on_click(move |_, _, cx| {
+            view.update(cx, |this, cx| {
+                this.config.auto_save_delay_ms = ms;
+                let _ = this.config.save();
+                cx.notify();
+            });
+        })
+}
+
+impl Focusable for NotePadApp {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for NotePadApp {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let sidebar_el = if self.config.sidebar_open {
+            Some(self.render_sidebar(cx))
+        } else {
+            None
+        };
+        let theme = cx.theme();
+        let radii = window_corner_radii(window, cx);
+        let active_tab = self.active_tab();
+        let stats = active_tab.map(|t| t.stats).unwrap_or_default();
+        let active_title = active_tab
+            .map(|t| t.display_title())
+            .unwrap_or_else(|| "NotePad".to_string());
+        let active_dirty = active_tab.is_some_and(|t| t.dirty);
+        let is_editing_header = active_tab
+            .is_some_and(|t| self.editing_header_tab.as_deref() == Some(t.id.as_str()));
+        let active_path_label = active_tab
+            .and_then(|t| t.file_path.as_ref())
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| {
+                format!("Saves to {}", self.config.preferred_save_dir().display())
+            });
+        let editor_font = if self.config.monospace_font {
+            theme.mono_font_family.clone()
+        } else {
+            theme.font_family.clone()
+        };
+
+        let view = cx.entity().clone();
+        let view_ctx = cx.entity().clone();
+
+        v_flex()
+            .size_full()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(|this, _: &NewTab, window, cx| {
+                this.create_new_tab(None, None, None, "", false, window, cx);
+                this.persist_session_snapshot(cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenFile, window, cx| {
+                this.open_files_dialog(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SaveFile, window, cx| {
+                this.save_tab(this.active_tab, false, false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SaveFileAs, window, cx| {
+                this.save_tab(this.active_tab, true, false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+                this.request_close_tab(this.active_tab, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NextTab, window, cx| {
+                if !this.tabs.is_empty() {
+                    let next = (this.active_tab + 1) % this.tabs.len();
+                    this.switch_to_tab(next, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &PrevTab, window, cx| {
+                if !this.tabs.is_empty() {
+                    let prev = if this.active_tab == 0 {
+                        this.tabs.len() - 1
+                    } else {
+                        this.active_tab - 1
+                    };
+                    this.switch_to_tab(prev, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &FindInTab, _, cx| {
+                if let Some(tab) = this.active_tab() {
+                    tab.editor.update(cx, |editor, cx| {
+                        editor.open_search(false, cx);
+                    });
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ReplaceInTab, _, cx| {
+                if let Some(tab) = this.active_tab() {
+                    tab.editor.update(cx, |editor, cx| {
+                        editor.open_search(true, cx);
+                    });
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
+                this.toggle_sidebar(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleTheme, window, cx| {
+                this.toggle_theme(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleWordWrap, window, cx| {
+                this.toggle_word_wrap(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleLineNumbers, window, cx| {
+                this.toggle_line_numbers(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                this.open_settings_sheet(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| {
+                this.adjust_font_size(1.0, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| {
+                this.adjust_font_size(-1.0, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomReset, _, cx| {
+                this.config.font_size = 16.0;
+                let _ = this.config.save();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &QuitApp, _, cx| {
+                this.flush_on_exit(cx);
+                cx.quit();
+            }))
+            // 1. Spacious Unified Header / TitleBar
+            .child(
+                TitleBar::new()
+                    .h(px(46.))
+                    .on_close_window(move |_, window, cx| {
+                        view.update(cx, |this, cx| this.flush_on_exit(cx));
+                        window.remove_window();
+                    })
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .h_full()
+                            .pr_2()
+                            .items_center()
+                            .child(
+                                h_flex()
+                                    .gap_1p5()
+                                    .items_center()
+                                    .child(
+                                        Button::new("tb-sidebar")
+                                            .ghost()
+                                            .icon(
+                                                Icon::new(if self.config.sidebar_open {
+                                                    IconName::PanelLeftClose
+                                                } else {
+                                                    IconName::PanelLeftOpen
+                                                })
+                                                .size(px(18.)),
+                                            )
+                                            .tooltip("Toggle Vault Sidebar (Ctrl+B)")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.toggle_sidebar(cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("tb-new")
+                                            .ghost()
+                                            .icon(
+                                                Icon::from(LucideIcon::FilePlus).size(px(18.)),
+                                            )
+                                            .tooltip("New Tab (Ctrl+N)")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.create_new_tab(
+                                                    None, None, None, "", false, window, cx,
+                                                );
+                                                this.persist_session_snapshot(cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("tb-open")
+                                            .ghost()
+                                            .icon(Icon::new(IconName::FolderOpen).size(px(18.)))
+                                            .tooltip("Open File (Ctrl+O)")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.open_files_dialog(window, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("tb-save")
+                                            .ghost()
+                                            .icon(Icon::from(LucideIcon::Save).size(px(18.)))
+                                            .tooltip("Save (Ctrl+S)")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.save_tab(
+                                                    this.active_tab,
+                                                    false,
+                                                    false,
+                                                    window,
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("tb-save-as")
+                                            .ghost()
+                                            .icon(Icon::from(LucideIcon::SaveAll).size(px(18.)))
+                                            .tooltip("Save As... (Ctrl+Shift+S)")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.save_tab(
+                                                    this.active_tab,
+                                                    true,
+                                                    false,
+                                                    window,
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .h(px(18.))
+                                            .w(px(1.))
+                                            .mx_1()
+                                            .bg(theme.border),
+                                    )
+                                    // Editable Filename in Header
+                                    .child(
+                                        h_flex()
+                                            .gap_2()
+                                            .items_center()
+                                            .when(is_editing_header, |this| {
+                                                this.when_some(
+                                                    self.header_rename_input.clone(),
+                                                    |this, input| {
+                                                        this.child(
+                                                            div()
+                                                                .w(px(220.))
+                                                                .on_mouse_down(
+                                                                    MouseButton::Left,
+                                                                    |_, _, cx| {
+                                                                        cx.stop_propagation();
+                                                                    },
+                                                                )
+                                                                .on_action(cx.listener(
+                                                                    |this,
+                                                                     _: &Escape,
+                                                                     window,
+                                                                     cx| {
+                                                                        this.cancel_header_rename();
+                                                                        this.focus_active_editor(
+                                                                            window, cx,
+                                                                        );
+                                                                        cx.notify();
+                                                                    },
+                                                                ))
+                                                                .child(
+                                                                    Input::new(&input).small(),
+                                                                ),
+                                                        )
+                                                    },
+                                                )
+                                            })
+                                            .when(!is_editing_header, |this| {
+                                                this.child(
+                                                    h_flex()
+                                                        .id("header-filename-btn")
+                                                        .gap_1p5()
+                                                        .items_center()
+                                                        .px_2()
+                                                        .py_1()
+                                                        .rounded_md()
+                                                        .cursor_pointer()
+                                                        .hover(|s| s.bg(theme.secondary))
+                                                        .on_mouse_down(
+                                                            MouseButton::Left,
+                                                            |_, _, cx| cx.stop_propagation(),
+                                                        )
+                                                        .on_click(cx.listener(
+                                                            |this, _, window, cx| {
+                                                                this.begin_header_rename(
+                                                                    window, cx,
+                                                                );
+                                                            },
+                                                        ))
+                                                        .child(
+                                                            Label::new(active_title)
+                                                                .text_sm()
+                                                                .font_medium()
+                                                                .text_color(theme.foreground),
+                                                        ),
+                                                )
+                                            })
+                                            .when(active_dirty, |this| {
+                                                this.child(
+                                                    div()
+                                                        .px_2()
+                                                        .py_0p5()
+                                                        .rounded_full()
+                                                        .bg(theme.secondary)
+                                                        .text_xs()
+                                                        .text_color(theme.muted_foreground)
+                                                        .child("Edited"),
+                                                )
+                                            }),
+                                    ),
+                            )
+                            // Empty spacer that maximizes/restores on double-click
+                            .child(
+                                div()
+                                    .id("tb-empty-spacer")
+                                    .flex_1()
+                                    .h_full()
+                                    .on_click(|ev, window, _| {
+                                        if ev.click_count() == 2 {
+                                            window.zoom_window();
+                                        }
+                                    }),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_1()
+                                    .items_center()
+                                    .child(
+                                        Button::new("tb-find")
+                                            .ghost()
+                                            .icon(Icon::new(IconName::Search).size(px(17.)))
+                                            .tooltip("Find & Replace (Ctrl+H)")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                if let Some(tab) = this.active_tab() {
+                                                    tab.editor.update(cx, |editor, cx| {
+                                                        editor.open_search(true, cx);
+                                                    });
+                                                }
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("tb-wrap")
+                                            .ghost()
+                                            .icon(
+                                                Icon::from(LucideIcon::TextWrap).size(px(17.)),
+                                            )
+                                            .tooltip(if self.config.word_wrap {
+                                                "Word Wrap: On (Alt+Z)"
+                                            } else {
+                                                "Word Wrap: Off (Alt+Z)"
+                                            })
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.toggle_word_wrap(window, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("tb-theme")
+                                            .ghost()
+                                            .icon(
+                                                Icon::new(match self.config.theme {
+                                                    AppThemeMode::Dark => IconName::Sun,
+                                                    AppThemeMode::Light => IconName::Moon,
+                                                })
+                                                .size(px(17.)),
+                                            )
+                                            .tooltip("Toggle Dark / Light Theme (Ctrl+Shift+T)")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.toggle_theme(window, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("tb-settings")
+                                            .ghost()
+                                            .icon(Icon::new(IconName::Settings).size(px(17.)))
+                                            .tooltip("Preferences (Ctrl+,)")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.open_settings_sheet(window, cx);
+                                            })),
+                                    ),
+                            ),
+                    ),
+            )
+            // 2. Main Split Workspace: Vault Sidebar + Tabbed Editor
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .when_some(sidebar_el, |this, sidebar| this.child(sidebar))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            // Tab Strip (no down arrow; middle click closes tab; double click empty space maximizes)
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex_shrink_0()
+                                    .bg(theme.tab_bar)
+                                    .px_3()
+                                    .pt_1()
+                                    .child(
+                                        TabBar::new("editor-tabs")
+                                            .folder()
+                                            .menu(false)
+                                            .max_width(px(220.))
+                                            .track_scroll(&self.tab_scroll_handle)
+                                            .selected_index(self.active_tab)
+                                            .on_click(cx.listener(|this, ix: &usize, window, cx| {
+                                                this.switch_to_tab(*ix, window, cx);
+                                            }))
+                                            .last_empty_space(
+                                                div()
+                                                    .id("tabbar-empty-space")
+                                                    .flex_1()
+                                                    .h(px(30.))
+                                                    .on_click(|ev, window, _| {
+                                                        if ev.click_count() == 2 {
+                                                            window.zoom_window();
+                                                        }
+                                                    }),
+                                            )
+                                            .context_menu(move |ix, menu, _, cx| {
+                                                let view_close = view_ctx.clone();
+                                                let view_close_others = view_ctx.clone();
+                                                let view_save = view_ctx.clone();
+                                                let path_opt = view_ctx
+                                                    .read(cx)
+                                                    .tabs
+                                                    .get(ix)
+                                                    .and_then(|t| t.file_path.clone());
+
+                                                menu.item(PopupMenuItem::new("Save").on_click(
+                                                    move |_, window, cx| {
+                                                        view_save.update(cx, |this, cx| {
+                                                            this.save_tab(
+                                                                ix, false, false, window, cx,
+                                                            );
+                                                        });
+                                                    },
+                                                ))
+                                                .when_some(path_opt, |menu, path| {
+                                                    menu.item(
+                                                        PopupMenuItem::new("Copy File Path")
+                                                            .on_click(move |_, _, cx| {
+                                                                cx.write_to_clipboard(
+                                                                    ClipboardItem::new_string(
+                                                                        path.display().to_string(),
+                                                                    ),
+                                                                );
+                                                            }),
+                                                    )
+                                                })
+                                                .separator()
+                                                .item(PopupMenuItem::new("Close Tab").on_click(
+                                                    move |_, window, cx| {
+                                                        view_close.update(cx, |this, cx| {
+                                                            this.request_close_tab(ix, window, cx);
+                                                        });
+                                                    },
+                                                ))
+                                                .item(
+                                                    PopupMenuItem::new("Close Clean Other Tabs")
+                                                        .on_click(move |_, window, cx| {
+                                                            view_close_others.update(
+                                                                cx,
+                                                                |this, cx| {
+                                                                    this.close_other_tabs(
+                                                                        ix, window, cx,
+                                                                    );
+                                                                },
+                                                            );
+                                                        }),
+                                                )
+                                            })
+                                            .children(self.tabs.iter().enumerate().map(|(ix, tab)| {
+                                                let title = tab.display_title();
+                                                let is_dirty = tab.dirty;
+                                                Tab::new()
+                                                    .label(title)
+                                                    .on_mouse_down(
+                                                        MouseButton::Middle,
+                                                        cx.listener(move |this, _, window, cx| {
+                                                            cx.stop_propagation();
+                                                            this.request_close_tab(ix, window, cx);
+                                                        }),
+                                                    )
+                                                    .when(is_dirty, |t| {
+                                                        t.prefix(
+                                                            div()
+                                                                .size(px(7.))
+                                                                .rounded_full()
+                                                                .bg(theme.primary),
+                                                        )
+                                                    })
+                                                    .suffix(
+                                                        div()
+                                                            .on_mouse_down(
+                                                                MouseButton::Left,
+                                                                |_, _, cx| cx.stop_propagation(),
+                                                            )
+                                                            .child(
+                                                                Button::new(("tab-close", ix))
+                                                                    .ghost()
+                                                                    .xsmall()
+                                                                    .icon(
+                                                                        Icon::new(IconName::Close)
+                                                                            .size(px(13.)),
+                                                                    )
+                                                                    .on_click(cx.listener(
+                                                                        move |this,
+                                                                              _,
+                                                                              window,
+                                                                              cx| {
+                                                                            this.request_close_tab(
+                                                                                ix, window, cx,
+                                                                            );
+                                                                        },
+                                                                    )),
+                                                            ),
+                                                    )
+                                            }))
+                                            .suffix(
+                                                Button::new("add-tab-btn")
+                                                    .ghost()
+                                                    .small()
+                                                    .icon(
+                                                        Icon::new(IconName::Plus).size(px(16.)),
+                                                    )
+                                                    .tooltip("New Tab (Ctrl+N)")
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        this.create_new_tab(
+                                                            None, None, None, "", false, window, cx,
+                                                        );
+                                                        this.persist_session_snapshot(cx);
+                                                    })),
+                                            ),
+                                    ),
+                            )
+                            // Editorial Writing Canvas
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .w_full()
+                                    .bg(theme.background)
+                                    .px_8()
+                                    .py_5()
+                                    .when_some(
+                                        active_tab.map(|t| t.editor.clone()),
+                                        |this, editor| {
+                                            this.child(
+                                                Editor::new(&editor)
+                                                    .size_full()
+                                                    .appearance(false)
+                                                    .bordered(false)
+                                                    .font_family(editor_font.clone())
+                                                    .text_size(px(self.config.font_size)),
+                                            )
+                                        },
+                                    ),
+                            ),
+                    ),
+            )
+            // 3. Clean Bottom Status Bar
+            .child(
+                h_flex()
+                    .w_full()
+                    .h(px(34.))
+                    .flex_shrink_0()
+                    .px_4()
+                    .bg(theme.title_bar)
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .rounded_bl(radii.bottom_left)
+                    .rounded_br(radii.bottom_right)
+                    .items_center()
+                    .justify_between()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .gap_2()
+                            .items_center()
+                            .min_w_0()
+                            .mr_4()
+                            .overflow_hidden()
+                            .when(self.config.auto_save, |this| {
+                                this.child(
+                                    div()
+                                        .size(px(7.))
+                                        .flex_shrink_0()
+                                        .rounded_full()
+                                        .bg(theme.primary),
+                                )
+                            })
+                            .child(
+                                Label::new(active_path_label)
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .truncate(),
+                            )
+                            .when_some(self.status_hint.clone(), |this, hint| {
+                                this.child(Label::new("·").text_xs().flex_shrink_0()).child(
+                                    Label::new(hint)
+                                        .text_xs()
+                                        .flex_shrink_0()
+                                        .text_color(theme.primary),
+                                )
+                            }),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_3()
+                            .flex_shrink_0()
+                            .items_center()
+                            .child(Label::new(format!(
+                                "Ln {}, Col {}",
+                                stats.cursor_line, stats.cursor_col
+                            )))
+                            .child(Label::new(format!("{} words", stats.words)))
+                            .child(Label::new(format!("{} chars", stats.chars)))
+                            .child(Label::new(format!("{} lines", stats.lines)))
+                            .child(Label::new(if self.config.word_wrap {
+                                "Wrap"
+                            } else {
+                                "No Wrap"
+                            }))
+                            .child(Label::new("UTF-8")),
+                    ),
+            )
+    }
+}
