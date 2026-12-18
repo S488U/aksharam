@@ -18,6 +18,22 @@ const MAX_SCAN_DEPTH: usize = 8;
 const MAX_VAULT_ENTRIES: usize = 10_000;
 const MAX_SEARCH_VISITS: usize = 25_000;
 
+/// Returns the sidebar display label for a vault entry, optionally hiding file extensions.
+/// Directories and dotfiles always preserve their full name.
+pub fn display_entry_name(name: &str, is_dir: bool, show_extensions: bool) -> String {
+    if is_dir || show_extensions {
+        return name.to_string();
+    }
+    let path = Path::new(name);
+    if path.extension().is_some()
+        && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+        && !stem.is_empty()
+    {
+        return stem.to_string();
+    }
+    name.to_string()
+}
+
 fn should_skip_name(name: &str) -> bool {
     name.starts_with('.') || matches!(name, "node_modules" | "target" | "__pycache__")
 }
@@ -422,6 +438,17 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("notepad_vault_{name}_{nanos}"));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn display_entry_name_hides_only_file_extensions() {
+        assert_eq!(display_entry_name("Welcome.md", false, false), "Welcome");
+        assert_eq!(display_entry_name("Scratchpad.txt", false, false), "Scratchpad");
+        assert_eq!(display_entry_name("my.notes.md", false, false), "my.notes");
+        assert_eq!(display_entry_name("LICENSE", false, false), "LICENSE");
+        assert_eq!(display_entry_name(".gitignore", false, false), ".gitignore");
+        assert_eq!(display_entry_name("v1.0", true, false), "v1.0");
+        assert_eq!(display_entry_name("Welcome.md", false, true), "Welcome.md");
     }
 
     #[test]

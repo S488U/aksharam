@@ -62,6 +62,8 @@ pub struct AppConfig {
     pub animations_enabled: bool,
     /// Show the file path and action hint in the editor bottom-left status area (off by default).
     pub show_status_bar_path: bool,
+    /// Show file extensions (e.g. .md, .txt) in the Vault sidebar (off by default).
+    pub show_file_extensions: bool,
     /// Editor font size in pixels.
     pub font_size: f32,
     /// User-editable keyboard shortcut overrides.
@@ -91,6 +93,7 @@ impl Default for AppConfig {
             monospace_font: false,
             animations_enabled: true,
             show_status_bar_path: false,
+            show_file_extensions: false,
             font_size: 16.0,
             shortcuts: ShortcutConfig::default(),
         }

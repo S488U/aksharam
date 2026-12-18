@@ -41,6 +41,10 @@ impl TabDocument {
         }
     }
 
+    pub fn display_label(&self, show_extensions: bool) -> String {
+        crate::vault::display_entry_name(&self.display_title(), false, show_extensions)
+    }
+
     pub fn suggested_save_name(&self) -> String {
         if let Some(path) = &self.file_path
             && let Some(name) = path.file_name().and_then(|n| n.to_str())

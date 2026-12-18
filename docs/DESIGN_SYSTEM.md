@@ -46,7 +46,7 @@ Implemented in [src/themes.rs](../src/themes.rs) and applied via `Theme::change(
 
 ### Vault Sidebar (`248 px`, collapsible via `Ctrl+B`)
 - Fluidly shrinks/expands width (`248 px <-> 0 px`, `220 ms` `ease_in_out_cubic`) alongside opacity inside an `overflow_hidden()` clipper so inner items never reflow awkwardly.
-- Displays the active Vault folder tree (expandable directories, New Note, New Folder, Refresh, right-click context menus, and **drag-and-drop file/folder moving** into any folder or onto the Vault root header via `move_entry`). Creating a Vault note opens a deferred draft tab (`pending_save_dir`) without writing empty files on disk until content is entered or the note is renamed.
+- Displays the active Vault folder tree (expandable directories, New Note, New Folder, Refresh, right-click context menus, and **drag-and-drop file/folder moving** into any folder or onto the Vault root header via `move_entry`). File extensions (e.g. `.md`, `.txt`) are hidden by default across the Vault sidebar, tab bar, dragged tab preview, and title bar header (`show_file_extensions = false`) and can be toggled on in **Settings → Vault & Files**; directories, dotfiles, and on-disk names during rename remain intact. Creating a Vault note opens a deferred draft tab (`pending_save_dir`) without writing empty files on disk until content is entered or the note is renamed.
 - Scrollable area includes `pb_16` bottom clearance beneath a `28 px` vertical gradient fade (`transparent -> theme.sidebar`) above the pinned `Settings` row.
 
 ### Tab Bar (`TabVariant::Folder`)

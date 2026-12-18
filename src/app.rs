@@ -11,8 +11,8 @@ use crate::themes::{
     resolve_palette,
 };
 use crate::vault::{
-    VaultEntry, VaultWatcher, move_entry, next_unique_note_name, rename_entry, scan_vault_tree,
-    search_vault_entries, unique_target_path, validate_entry_name,
+    VaultEntry, VaultWatcher, display_entry_name, move_entry, next_unique_note_name, rename_entry,
+    scan_vault_tree, search_vault_entries, unique_target_path, validate_entry_name,
 };
 use crate::window_controls::EdgeWindowControls;
 use gpui_kit::assets::IconName as LucideIcon;
@@ -2599,9 +2599,14 @@ impl AksharamApp {
                                                         .unwrap_or(&vault_root_list)
                                                         .to_path_buf()
                                                 };
+                                                let display_name = display_entry_name(
+                                                    &entry.name,
+                                                    is_dir,
+                                                    this.config.show_file_extensions,
+                                                );
                                                 let drag_entry = DraggedVaultEntry {
                                                     path: path.clone(),
-                                                    name: entry.name.clone(),
+                                                    name: display_name.clone(),
                                                     is_dir,
                                                 };
 
@@ -2864,7 +2869,7 @@ impl AksharamApp {
                                                                 .items_center()
                                                                 .justify_between()
                                                                 .child(
-                                                                    Label::new(entry.name.clone())
+                                                                    Label::new(display_name)
                                                                         .text_sm()
                                                                         .text_color(if is_active || is_dir {
                                                                             theme.foreground
@@ -3324,6 +3329,7 @@ impl Render for SettingsView {
         let view_pick_dir = view.clone();
         let view_clear_dir = view.clone();
         let view_remember = view.clone();
+        let view_show_ext = view.clone();
         let view_autosave = view.clone();
         let view_restore = view.clone();
         let view_path_toggle = view.clone();
@@ -3954,6 +3960,22 @@ impl Render for SettingsView {
                         .on_change(move |checked, _, cx| {
                             view_remember.update(cx, |this, cx| {
                                 this.config.remember_last_save_dir = *checked;
+                                this.schedule_config_save(cx);
+                                cx.notify();
+                            });
+                        }),
+                ))
+                .child(setting_row(
+                    "Show File Extensions",
+                    "Display extensions such as .md and .txt in the sidebar, tabs, and header",
+                    &theme,
+                    true,
+                    Switch::new("setting-show-file-extensions")
+                        .cursor_pointer()
+                        .checked(cfg.show_file_extensions)
+                        .on_change(move |checked, _, cx| {
+                            view_show_ext.update(cx, |this, cx| {
+                                this.config.show_file_extensions = *checked;
                                 this.schedule_config_save(cx);
                                 cx.notify();
                             });
@@ -4694,7 +4716,7 @@ impl Render for AksharamApp {
         let active_tab = self.active_tab();
         let stats = active_tab.map(|t| t.stats).unwrap_or_default();
         let active_title = active_tab
-            .map(|t| t.display_title())
+            .map(|t| t.display_label(self.config.show_file_extensions))
             .unwrap_or_else(|| brand::APP_NAME.to_string());
         let active_dirty = active_tab.is_some_and(|t| t.dirty);
         let is_editing_header = active_tab
@@ -5172,7 +5194,9 @@ impl Render for AksharamApp {
                                                 )
                                             })
                                             .children(self.tabs.iter().enumerate().map(|(ix, tab)| {
-                                                let title = tab.display_title();
+                                                let title = tab.display_label(
+                                                    self.config.show_file_extensions,
+                                                );
                                                 let is_dirty = tab.dirty;
                                                 Tab::new()
                                                     .cursor_pointer()
