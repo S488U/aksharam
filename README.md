@@ -51,13 +51,16 @@ CLI flags:
 
 On-demand & tagged cross-platform builds run via `.github/workflows/release.yml` (`.AppImage`, `.deb`, `.pkg.tar.zst`, and `.exe`).
 
-Local Linux packaging scripts:
+Linux release binaries are built in an **Ubuntu 22.04 LTS (`GLIBC 2.35`)** container environment without bundling host GLIBC, ensuring compatibility across Ubuntu 22.04+, Debian 12+, Arch Linux, and newer distributions.
+
+Local Linux packaging and verification scripts:
 
 ```bash
 bash packaging/scripts/install-local.sh
 bash packaging/scripts/build-deb.sh
 bash packaging/scripts/build-pacman.sh
 bash packaging/scripts/build-appimage.sh
+bash packaging/scripts/check-glibc.sh target/release/aksharam 2.35
 ```
 
 Arch Linux `PKGBUILD` is provided at `packaging/arch/PKGBUILD`.
