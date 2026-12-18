@@ -1,9 +1,9 @@
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, WindowExt as _};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, WindowExt as _, window_paddings};
 use gpui_kit::{
-    AnyElement, App, Bounds, ContentMask, CursorStyle, Element, ElementId, GlobalElementId,
-    Hitbox, HitboxBehavior, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Styled as _, Window, div,
-    fill, point, px, rgb, size,
+    AnyElement, App, Bounds, ContentMask, CursorStyle, Decorations, Element, ElementId,
+    GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, IntoElement, LayoutId, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Styled as _,
+    Window, div, fill, point, px, rgb, size,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -141,20 +141,47 @@ impl Element for EdgeWindowControls {
         });
 
         let modal_open = window.has_active_dialog(cx);
-        let top_slop = px(6.);
-        let right_slop = px(8.);
+        let (top_slop, right_slop, top_limit, right_limit) = match window.window_decorations() {
+            Decorations::Client { tiling }
+                if window.is_resizable()
+                    && !(tiling.top && tiling.bottom && tiling.left && tiling.right) =>
+            {
+                let paddings = window_paddings(window);
+                let win_size = window.window_bounds().get_bounds().size;
+                let guard = px(4.5);
+                let top_slop = if tiling.top { px(6.) } else { px(0.) };
+                let right_slop = if tiling.right { px(8.) } else { px(0.) };
+                let top_limit = (!tiling.top).then_some(paddings.top + guard);
+                let right_limit =
+                    (!tiling.right).then_some((win_size.width - paddings.right - guard).max(px(0.)));
+                (top_slop, right_slop, top_limit, right_limit)
+            }
+            _ => (px(6.), px(8.), None, None),
+        };
         let mut slots = Vec::with_capacity(specs.len());
         let mut hitboxes = Vec::with_capacity(specs.len());
 
         let mut x = bounds.origin.x;
         for (kind, slot_w) in specs.iter().copied() {
             let slot_bounds = Bounds::new(point(x, bounds.origin.y), size(slot_w, bounds.size.height));
-            let hit_bounds = expand_control_hit_bounds(
+            let mut hit_bounds = expand_control_hit_bounds(
                 slot_bounds,
                 kind == WindowControlKind::Close,
                 top_slop,
                 right_slop,
             );
+            if let Some(min_top) = top_limit {
+                if hit_bounds.origin.y < min_top {
+                    let delta = min_top - hit_bounds.origin.y;
+                    hit_bounds.origin.y = min_top;
+                    hit_bounds.size.height = (hit_bounds.size.height - delta).max(px(0.));
+                }
+            }
+            if let Some(max_right) = right_limit {
+                if hit_bounds.right() > max_right {
+                    hit_bounds.size.width = (max_right - hit_bounds.origin.x).max(px(0.));
+                }
+            }
             let pill_w = px(30.);
             let pill_h = px(28.);
             let pill_x = if kind == WindowControlKind::Close {
