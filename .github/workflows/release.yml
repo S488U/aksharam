@@ -34,21 +34,26 @@ env:
 jobs:
   build-linux:
     name: Build Linux (AppImage, deb, pacman)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    container:
+      image: ubuntu:22.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Rust stable toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Cargo dependencies
-        uses: Swatinem/rust-cache@v2
-
       - name: Install Linux build and packaging dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          SUDO=""
+          if [[ "$(id -u)" -ne 0 ]] && command -v sudo >/dev/null 2>&1; then
+            SUDO="sudo"
+          fi
+          $SUDO apt-get update
+          $SUDO apt-get install -y --no-install-recommends \
+            ca-certificates \
+            curl \
+            git \
+            build-essential \
+            binutils \
             pkg-config \
             cmake \
             clang \
@@ -65,11 +70,20 @@ jobs:
             zstd \
             libarchive-tools
 
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
       - name: Run test suite
         run: cargo test --locked
 
       - name: Build release binary
         run: cargo build --release --locked
+
+      - name: Check binary GLIBC compatibility
+        run: bash packaging/scripts/check-glibc.sh target/release/aksharam 2.35
 
       - name: Package .deb
         run: bash packaging/scripts/build-deb.sh target/release/aksharam
@@ -79,6 +93,12 @@ jobs:
 
       - name: Package .AppImage
         run: bash packaging/scripts/build-appimage.sh target/release/aksharam
+
+      - name: Verify packaged Linux artifacts GLIBC compatibility
+        run: |
+          bash packaging/scripts/check-glibc.sh --deb dist/*.deb 2.35
+          bash packaging/scripts/check-glibc.sh --pacman dist/*.pkg.tar.zst 2.35
+          bash packaging/scripts/check-glibc.sh --appimage dist/*.AppImage 2.35
 
       - name: Upload Linux packages
         uses: actions/upload-artifact@v4
