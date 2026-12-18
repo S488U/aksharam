@@ -359,20 +359,20 @@ pub fn apply_resolved_theme(
         }
     });
 
-    Theme::set_scrollbar_mode(ScrollbarMode::Always, cx);
+    Theme::set_scrollbar_mode(ScrollbarMode::Scrolling, cx);
 
     if cx.has_global::<gpui_kit::base::Theme>() {
         cx.update_global::<gpui_kit::base::Theme, _>(|base_theme, _| {
             let fast_motion = base_theme
                 .scrollbar
                 .motion()
-                .with_idle(Duration::from_millis(500))
-                .with_enter(Duration::from_millis(100))
-                .with_exit(Duration::from_millis(150));
+                .with_idle(Duration::from_millis(650))
+                .with_enter(Duration::from_millis(120))
+                .with_exit(Duration::from_millis(220));
             base_theme.scrollbar = base_theme
                 .scrollbar
                 .clone()
-                .with_mode(gpui_kit::base::ScrollbarMode::Always)
+                .with_mode(gpui_kit::base::ScrollbarMode::Scrolling)
                 .with_motion(fast_motion);
         });
     }

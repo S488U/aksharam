@@ -484,8 +484,9 @@ impl AksharamApp {
                 .indent_guides(show_indent_guides)
                 .placeholder("Start writing...");
             state.set_highlighter_factory(markdown_highlighter_factory(), cx);
-            state.set_scrollbar_renderer(Some(std::rc::Rc::new(|ctx, _, _| {
-                EdgeScrollbar::vertical("editor-edge-scrollbar", ctx.clone())
+            let editor_id = cx.entity_id();
+            state.set_scrollbar_renderer(Some(std::rc::Rc::new(move |ctx, _, _| {
+                EdgeScrollbar::vertical(("editor-edge-scrollbar", editor_id), ctx.clone())
                     .both_axes(ctx.axis() == ScrollbarAxis::Both)
                     .viewport_bounds(ctx.viewport_bounds())
                     .content_size(ctx.content_size())
