@@ -1,6 +1,6 @@
 # Maintainer: S488U <https://github.com/S488U/aksharam>
 pkgname=aksharam
-pkgver=0.1.0
+pkgver=0.1.1
 pkgrel=1
 pkgdesc="A fast, modern daily-use Text Editor built with Rust and GPUI"
 arch=('x86_64' 'aarch64')
