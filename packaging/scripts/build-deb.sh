@@ -56,7 +56,7 @@ Architecture: ${DEB_ARCH}
 Installed-Size: ${INSTALLED_SIZE}
 Maintainer: S488U <https://github.com/S488U/aksharam>
 Homepage: https://github.com/S488U/aksharam
-Depends: libc6, libfontconfig1, libfreetype6, libxcb1, libxkbcommon0, libxkbcommon-x11-0
+Depends: libc6 (>= 2.35), libfontconfig1, libfreetype6, libxcb1, libxkbcommon0, libxkbcommon-x11-0
 Description: Fast, modern daily-use Text Editor built with Rust and GPUI
  Aksharam is a clean, high-speed Text Editor featuring multi-tab editing,
  a Vault explorer with live filesystem watching, theme presets with custom
