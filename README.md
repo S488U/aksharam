@@ -1,39 +1,65 @@
-# Aksharam
+<p align="center">
+  <img src="assets/icons/aksharam-128.png" alt="Aksharam logo" width="80" height="80">
+</p>
 
-> **Aksharam (`അ`)** — A fast, modern daily-use **Text Editor** built with Rust and GPUI.  
-> Category: `Editor` · Type: `Text Editor` · Version: `0.1.0`
+<h1 align="center">Aksharam (അ)</h1>
 
-Repository: https://github.com/S488U/aksharam  
-Issue Tracker: https://github.com/S488U/aksharam/issues
+<p align="center">
+  A fast, lightweight text editor built with Rust and GPUI.<br>
+  <a href="#download">Download</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#themes">Themes</a> ·
+  <a href="#build-from-source">Build</a> ·
+  <a href="https://github.com/S488U/aksharam/issues">Issues</a>
+</p>
 
-## Highlights
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/preview-light.png">
+    <img src="assets/screenshots/preview-dark.png" width="100%" alt="Aksharam unmaximized over the desktop wallpaper showing the Notes sidebar, tabs, Markdown editor, and status pill">
+  </picture>
+</p>
 
-- **Fast Startup & Low Footprint**: Native Rust + GPUI desktop UI with client-side window decorations and `F11` fullscreen mode.
-- **Multi-Tab Workflow**: Chrome-style folder tabs with drag-and-drop reordering, middle-click close, right-click rename, and inline editable title header.
-- **Vault Explorer & Live Search**: Obsidian-style Vault folder tree with instant `notify` filesystem watching, quick search filter, deferred empty-note creation, and drag-and-drop moving.
-- **Themes & Custom Accents**: Editorial Light, Warm Paper, Catppuccin, Charcoal Grey Dark, Nord, Dracula, Tokyo Night, Gruvbox, plus custom `#RRGGBB` accent and full Theme Builder.
-- **Smart Saving & SSD-Safe Session Restore**: Debounced auto-save, `remember_last_save_dir` memory with configurable fallback folder, and crash-safe atomic session/draft persistence.
-- **Lightweight Live Markdown**: Automatic inline Markdown styling (`bold`, `italic`, `strikethrough`, lists, blockquotes `>`, links) for `.md` files while keeping `.txt` plain.
-- **Customizable Shortcuts & Accessibility**: Rebindable shortcuts, toggleable Reduced Motion animations, Fitts-law edge scrollbars, and edge-snapping window controls.
+<details>
+<summary>Preview both Dark and Light themes</summary>
 
-## Project Naming & Icon Convention
+| Dark (`Charcoal Grey`) | Light (`Editorial Light`) |
+| --- | --- |
+| ![Aksharam Dark theme](assets/screenshots/preview-dark.png) | ![Aksharam Light theme](assets/screenshots/preview-light.png) |
 
-| Surface | Value | Purpose |
+</details>
+
+Aksharam is a native desktop text editor for day-to-day writing and notes. Release builds open in under a second on Linux and work directly with plain `.txt` and `.md` files in any folder on your computer.
+
+## Features
+
+- **Multi-tab editing:** Reorderable tabs with drag-and-drop, middle-click close, right-click rename, and inline title editing.
+- **Folder sidebar:** Browse a local folder as a tree with live file watching, quick search, and drag-and-drop file moving.
+- **Markdown highlighting:** Styles `.md` files in place (bold, italic, strikethrough, inline code, blockquotes, lists, and Ctrl+click links) while keeping `.txt` files plain.
+- **Clean interface:** Reading margins, auto-hiding scrollbars, edge-snapping window controls, `F11` fullscreen, and a compact Find & Replace bar.
+- **Everyday basics:** Auto-save, session restore, remembers your last save folder, customizable keyboard shortcuts, and a Reduced Motion option.
+
+## Themes
+
+Includes 9 presets, `#RRGGBB` accent overrides, and a built-in Theme Builder:
+
+- **Light:** Editorial Light · Warm Paper · Catppuccin Latte
+- **Dark:** Charcoal Grey · Nord · Catppuccin Mocha · Gruvbox Dark · Dracula · Tokyo Night
+
+## Download
+
+Get the latest prebuilt release from [GitHub Releases](https://github.com/S488U/aksharam/releases/latest):
+
+| Platform | File | Install |
 | --- | --- | --- |
-| Brand Name | `Aksharam` | Window title, About view, `.desktop` `Name`, AppStream |
-| Symbol / Logo | `അ` | Squircle app emblem (Malayalam letter *a*, representing script/letters) |
-| Slug / Binary / Crate | `aksharam` | Cargo package name, CLI executable, `.desktop` `Icon`, deb/pacman pkg |
-| Reverse-DNS App ID | `io.github.s488u.aksharam` | AppStream component ID, Flatpak/XDG integration |
-| Desktop Category & Type | `Editor` / `Text Editor` | XDG `Categories=Utility;TextEditor;`, `GenericName=Text Editor` |
-| Version Source | `Cargo.toml` (`0.1.0`) | Centralized in `src/brand.rs` via `env!("CARGO_PKG_VERSION")` |
+| **Arch Linux** | `aksharam-<version>-1-x86_64.pkg.tar.zst` | `sudo pacman -U aksharam-*.pkg.tar.zst` |
+| **Debian / Ubuntu** | `aksharam_<version>_amd64.deb` | `sudo apt install ./aksharam_*_amd64.deb` |
+| **Linux (AppImage)** | `Aksharam-<version>-x86_64.AppImage` | `chmod +x Aksharam-*.AppImage && ./Aksharam-*.AppImage` |
+| **Windows (x86_64)** | `Aksharam-<version>-windows-x86_64.exe` | Run directly |
 
-### Icons (`assets/icons/`)
-- `assets/icons/aksharam.png` — `512×512` master RGBA squircle emblem
-- `assets/icons/aksharam-128.png` — `128×128` embedded in-app asset (`icons/aksharam.png`)
-- `assets/icons/hicolor/{16,32,48,64,128,256,512}x.../apps/aksharam.png` — Linux FreeDesktop hicolor icon theme sizes
-- `assets/icons/aksharam.ico` — Multi-resolution Windows icon (`16..256` px) embedded into `aksharam.exe` via `build.rs` and `packaging/windows/aksharam.rc`
+Linux release packages are built on Ubuntu 22.04 (`GLIBC 2.35`), so they work on Ubuntu 22.04+, Debian 12+, Arch Linux, and newer distributions.
 
-## Build & Run
+## Build from source
 
 ```bash
 cargo test
@@ -41,36 +67,9 @@ cargo build --release
 ./target/release/aksharam
 ```
 
-CLI flags:
-- `--version` / `-v`: Print version and classification
-- `--about`: Open directly to Settings → About
-- `--help` / `-h`: Print CLI usage
-- `[FILES...]`: Open one or more files at launch
+CLI flags: `--version`, `--about`, `--help`, and `[FILES...]` to open files at launch.
 
-## Packaging & Releases
+## Docs & License
 
-On-demand & tagged cross-platform builds run via `.github/workflows/release.yml` (`.AppImage`, `.deb`, `.pkg.tar.zst`, and `.exe`).
-
-Linux release binaries are built in an **Ubuntu 22.04 LTS (`GLIBC 2.35`)** container environment without bundling host GLIBC, ensuring compatibility across Ubuntu 22.04+, Debian 12+, Arch Linux, and newer distributions.
-
-Local Linux packaging and verification scripts:
-
-```bash
-bash packaging/scripts/install-local.sh
-bash packaging/scripts/build-deb.sh
-bash packaging/scripts/build-pacman.sh
-bash packaging/scripts/build-appimage.sh
-bash packaging/scripts/check-glibc.sh target/release/aksharam 2.35
-```
-
-Arch Linux `PKGBUILD` is provided at `packaging/arch/PKGBUILD`.
-
-## Documentation
-
-- [Design System](docs/DESIGN_SYSTEM.md)
-- [Architecture](docs/ARCHITECTURE.md)
-- [Git Workflow](GIT.md)
-
-## License
-
-MIT License — Built by [S488U](https://github.com/S488U).
+- [Design System](docs/DESIGN_SYSTEM.md) · [Architecture](docs/ARCHITECTURE.md) · [Git Workflow](GIT.md)
+- MIT License — Built by [S488U](https://github.com/S488U)
