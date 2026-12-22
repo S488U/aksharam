@@ -3,7 +3,26 @@ use crate::markdown::{is_markdown_path, is_markdown_title};
 use crate::stats::{TextStats, compute_stats};
 use gpui_kit::component::input::{EditorState, Position};
 use gpui_kit::{App, Entity, Subscription, Window};
+use std::collections::HashSet;
 use std::path::PathBuf;
+
+/// Parses the canonical positive numeric suffix from an `"Untitled-<N>"` title.
+fn parse_untitled_title_index(title: &str) -> Option<usize> {
+    let suffix = title.strip_prefix("Untitled-")?;
+    if suffix.is_empty()
+        || suffix.starts_with('0')
+        || !suffix.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    suffix.parse().ok()
+}
+
+/// Returns the lowest positive `Untitled-<N>` index not present in `used`.
+pub fn lowest_unused_untitled_index(used: impl IntoIterator<Item = usize>) -> usize {
+    let used: HashSet<usize> = used.into_iter().filter(|&n| n >= 1).collect();
+    (1..).find(|n| !used.contains(n)).unwrap_or(1)
+}
 
 pub struct TabDocument {
     pub id: String,
@@ -43,6 +62,17 @@ impl TabDocument {
 
     pub fn display_label(&self, show_extensions: bool) -> String {
         crate::vault::display_entry_name(&self.display_title(), false, show_extensions)
+    }
+
+    /// Returns the `Untitled-<N>` number currently occupied by this tab, if any.
+    pub fn occupied_untitled_index(&self) -> Option<usize> {
+        if self.file_path.is_some() {
+            return None;
+        }
+        if let Some(custom) = self.custom_title.as_deref().filter(|s| !s.trim().is_empty()) {
+            return parse_untitled_title_index(custom);
+        }
+        self.untitled_index.filter(|&n| n >= 1)
     }
 
     pub fn suggested_save_name(&self) -> String {
@@ -117,5 +147,31 @@ impl TabDocument {
                 editor.set_highlighter(lang, cx);
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lowest_unused_untitled_index_reclaims_gaps_and_handles_empty() {
+        assert_eq!(lowest_unused_untitled_index([]), 1);
+        assert_eq!(lowest_unused_untitled_index([0]), 1);
+        assert_eq!(lowest_unused_untitled_index([1, 2, 3]), 4);
+        assert_eq!(lowest_unused_untitled_index([1, 3, 4]), 2);
+        assert_eq!(lowest_unused_untitled_index([75]), 1);
+        assert_eq!(lowest_unused_untitled_index([2, 3]), 1);
+    }
+
+    #[test]
+    fn parse_untitled_title_index_matches_canonical_names_only() {
+        assert_eq!(parse_untitled_title_index("Untitled-1"), Some(1));
+        assert_eq!(parse_untitled_title_index("Untitled-42"), Some(42));
+        assert_eq!(parse_untitled_title_index("Untitled-0"), None);
+        assert_eq!(parse_untitled_title_index("Untitled-01"), None);
+        assert_eq!(parse_untitled_title_index("Untitled"), None);
+        assert_eq!(parse_untitled_title_index("Untitled-1.txt"), None);
+        assert_eq!(parse_untitled_title_index("Notes"), None);
     }
 }

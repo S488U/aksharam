@@ -1,7 +1,7 @@
 use crate::brand;
 use crate::config::{AppConfig, AppThemeMode};
 use crate::edge_scrollbar::EdgeScrollbar;
-use crate::editor_tab::TabDocument;
+use crate::editor_tab::{TabDocument, lowest_unused_untitled_index};
 use crate::fs_util::atomic_write;
 use crate::markdown::{MarkdownStyleResolver, markdown_highlighter_factory, url_at_position};
 use crate::session::{SessionManifest, SessionStore, SessionTab};
@@ -170,7 +170,6 @@ pub struct AksharamApp {
     focus_handle: FocusHandle,
     tabs: Vec<TabDocument>,
     active_tab: usize,
-    next_untitled_index: usize,
     next_tab_seq: u64,
     config: AppConfig,
     session_store: SessionStore,
@@ -278,7 +277,6 @@ impl AksharamApp {
             focus_handle: cx.focus_handle(),
             tabs: Vec::new(),
             active_tab: 0,
-            next_untitled_index: 1,
             next_tab_seq: 1,
             config,
             session_store,
@@ -459,10 +457,10 @@ impl AksharamApp {
         cx: &mut Context<Self>,
     ) -> usize {
         let id = id.unwrap_or_else(|| self.next_stable_id());
-        let untitled_index = if file_path.is_none() {
-            let idx = self.next_untitled_index;
-            self.next_untitled_index += 1;
-            Some(idx)
+        let untitled_index = if file_path.is_none() && custom_title.is_none() {
+            Some(lowest_unused_untitled_index(
+                self.tabs.iter().filter_map(TabDocument::occupied_untitled_index),
+            ))
         } else {
             None
         };
@@ -712,7 +710,6 @@ impl AksharamApp {
         let active_tab_id = self.tabs.get(self.active_tab).map(|t| t.id.clone());
         let manifest = SessionManifest {
             active_tab_id,
-            next_untitled_index: self.next_untitled_index,
             tabs: session_tabs,
         };
         let _ = self.session_store.save_manifest(&manifest);
@@ -728,7 +725,6 @@ impl AksharamApp {
             return;
         };
 
-        self.next_untitled_index = manifest.next_untitled_index.max(1);
         let mut restored_active = 0usize;
 
         for saved in manifest.tabs {
@@ -1390,7 +1386,6 @@ impl AksharamApp {
         }
 
         if self.tabs.is_empty() {
-            self.next_untitled_index = 1;
             self.create_new_tab(None, None, None, "", false, window, cx);
         } else {
             if self.active_tab >= self.tabs.len() {
@@ -1550,6 +1545,7 @@ impl AksharamApp {
                         self.persist_session_snapshot(cx);
                     } else {
                         self.tabs[idx].custom_title = Some(clean.clone());
+                        self.tabs[idx].untitled_index = None;
                         self.tabs[idx].sync_markdown_mode(cx);
                         self.status_hint = Some(format!("Named {clean}").into());
                         self.persist_session_snapshot(cx);

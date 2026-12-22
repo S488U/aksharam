@@ -26,7 +26,6 @@ pub struct SessionTab {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SessionManifest {
     pub active_tab_id: Option<String>,
-    pub next_untitled_index: usize,
     pub tabs: Vec<SessionTab>,
 }
 
@@ -198,7 +197,6 @@ mod tests {
 
         let manifest = SessionManifest {
             active_tab_id: Some("tab-1".into()),
-            next_untitled_index: 2,
             tabs: vec![SessionTab {
                 id: "tab-1".into(),
                 file_path: None,
@@ -221,6 +219,17 @@ mod tests {
         assert!(!store.draft_path("tab-orphan").exists());
         assert_eq!(store.load_manifest().unwrap(), manifest);
         assert_eq!(store.load_draft("tab-1").unwrap(), "unsaved scratch");
+
+        // Legacy session.json files containing `next_untitled_index` still deserialize cleanly.
+        let legacy_json = r#"{
+            "active_tab_id": "tab-1",
+            "next_untitled_index": 75,
+            "tabs": []
+        }"#;
+        fs::write(store.manifest_path(), legacy_json).unwrap();
+        let legacy = store.load_manifest().unwrap();
+        assert_eq!(legacy.active_tab_id.as_deref(), Some("tab-1"));
+        assert!(legacy.tabs.is_empty());
 
         let _ = fs::remove_dir_all(&dir);
     }
