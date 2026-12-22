@@ -6,7 +6,7 @@ Aksharam (`അ`) is built on **GPUI** (`gpui-kit` / `gpui-component`) with an ed
 
 - **Editorial Calm**: Generous writing margins, clean typography, and zero IDE clutter (line numbers and indentation guides are off by default and toggleable).
 - **Clear Visual Hierarchy**: Distinct surfaces separate chrome (titlebar, vault sidebar, tab bar) from the active writing canvas.
-- **Unambiguous Controls**: Single entry point for Settings, single New Tab triggers (`+` in TabBar, `New Note` in Vault, `Ctrl+N`), borderless inline filename rename, and zero overlapping/clipped elements.
+- **Unambiguous Controls**: Single entry point for Settings, unified **Untitled** creation (explicit in Vault via *New Untitled* / *New Untitled Here*, implicit via `+` in TabBar or `Ctrl+N`), borderless inline filename rename, and zero overlapping/clipped elements.
 - **Accessible Motion**: Center fade-in dialogs (`DialogEntrance::Fade`) and smooth sidebar transitions by default, with an **Animations** toggle backed by `ReduceMotionPreference`.
 
 ---
@@ -46,7 +46,7 @@ Implemented in [src/themes.rs](../src/themes.rs) and applied via `Theme::change(
 
 ### Vault Sidebar (`248 px`, collapsible via `Ctrl+B`)
 - Fluidly shrinks/expands width (`248 px <-> 0 px`, `220 ms` `ease_in_out_cubic`) alongside opacity inside an `overflow_hidden()` clipper so inner items never reflow awkwardly.
-- Displays the active Vault folder tree (expandable directories, New Note, New Folder, Refresh, right-click context menus, and **drag-and-drop file/folder moving** into any folder or onto the Vault root header via `move_entry`). File extensions (e.g. `.md`, `.txt`) are hidden by default across the Vault sidebar, tab bar, dragged tab preview, and title bar header (`show_file_extensions = false`) and can be toggled on in **Settings → Vault & Files**; directories, dotfiles, and on-disk names during rename remain intact. Creating a Vault note opens a deferred draft tab (`pending_save_dir`) without writing empty files on disk until content is entered or the note is renamed.
+- Displays the active Vault folder tree (expandable directories, New Untitled, New Folder, Refresh, right-click context menus, and **drag-and-drop file/folder moving** into any folder or onto the Vault root header via `move_entry`). File extensions (e.g. `.md`, `.txt`) are hidden by default across the Vault sidebar, tab bar, dragged tab preview, and title bar header (`show_file_extensions = false`) and can be toggled on in **Settings → Vault & Files**; directories, dotfiles, and on-disk names during rename remain intact. Clicking a folder focuses it (subtle highlight) and captures it as the target directory for subsequent implicit `Untitled` tabs (`Ctrl+N` / `+`), which stay ephemeral while empty and unrenamed and auto-save directly to the vault once edited or renamed. Explicit creation (*New Untitled Here* / *New Untitled*) writes `Untitled-<N>.txt` immediately in the chosen folder, even if empty. The system save dialog is reserved for **Save As** (`Ctrl+Shift+S`).
 - Scrollable area includes `pb_16` bottom clearance beneath a `28 px` vertical gradient fade (`transparent -> theme.sidebar`) above the pinned `Settings` row.
 
 ### Tab Bar (`TabVariant::Folder`)

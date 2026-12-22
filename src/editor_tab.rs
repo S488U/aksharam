@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 /// Parses the canonical positive numeric suffix from an `"Untitled-<N>"` title.
-fn parse_untitled_title_index(title: &str) -> Option<usize> {
+pub(crate) fn parse_untitled_title_index(title: &str) -> Option<usize> {
     let suffix = title.strip_prefix("Untitled-")?;
     if suffix.is_empty()
         || suffix.starts_with('0')

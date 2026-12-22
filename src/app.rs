@@ -11,8 +11,9 @@ use crate::themes::{
     resolve_palette,
 };
 use crate::vault::{
-    VaultEntry, VaultWatcher, display_entry_name, move_entry, next_unique_note_name, rename_entry,
-    scan_vault_tree, search_vault_entries, unique_target_path, validate_entry_name,
+    VaultEntry, VaultWatcher, display_entry_name, existing_untitled_indices_in_dir, move_entry,
+    rename_entry, resolve_implicit_save_dir, scan_vault_tree, search_vault_entries,
+    unique_target_path, validate_entry_name,
 };
 use crate::window_controls::EdgeWindowControls;
 use gpui_kit::assets::IconName as LucideIcon;
@@ -185,6 +186,7 @@ pub struct AksharamApp {
     vault_search_epoch: u64,
     _vault_search_sub: Subscription,
     expanded_dirs: HashSet<PathBuf>,
+    focused_vault_path: Option<PathBuf>,
     editing_header_tab: Option<String>,
     header_rename_input: Option<Entity<InputState>>,
     _header_rename_sub: Option<Subscription>,
@@ -292,6 +294,7 @@ impl AksharamApp {
             vault_search_epoch: 0,
             _vault_search_sub: vault_search_sub,
             expanded_dirs: HashSet::new(),
+            focused_vault_path: None,
             editing_header_tab: None,
             header_rename_input: None,
             _header_rename_sub: None,
@@ -321,7 +324,7 @@ impl AksharamApp {
         }
 
         if app.tabs.is_empty() {
-            app.create_new_tab(None, None, None, "", false, window, cx);
+            app.create_implicit_untitled_tab(window, cx);
         } else {
             app.focus_active_editor(window, cx);
         }
@@ -445,11 +448,45 @@ impl AksharamApp {
         format!("tab-{nanos}-{seq}")
     }
 
+    fn current_implicit_save_dir(&self) -> PathBuf {
+        let root = self.config.active_vault_dir();
+        let focused = self
+            .focused_vault_path
+            .as_deref()
+            .or_else(|| self.active_tab().and_then(|t| t.file_path.as_deref()));
+        resolve_implicit_save_dir(&root, focused)
+    }
+
+    fn next_untitled_index_for_dir(&self, dir: &Path) -> usize {
+        let mut used: HashSet<usize> = self
+            .tabs
+            .iter()
+            .filter_map(TabDocument::occupied_untitled_index)
+            .collect();
+        used.extend(existing_untitled_indices_in_dir(dir));
+        lowest_unused_untitled_index(used)
+    }
+
+    fn create_implicit_untitled_tab(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let dir = self.current_implicit_save_dir();
+        let untitled_index = self.next_untitled_index_for_dir(&dir);
+        let idx = self.create_new_tab(None, None, Some(dir), None, "", false, window, cx);
+        if let Some(tab) = self.tabs.get_mut(idx) {
+            tab.untitled_index = Some(untitled_index);
+        }
+        idx
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn create_new_tab(
         &mut self,
         id: Option<String>,
         file_path: Option<PathBuf>,
+        pending_save_dir: Option<PathBuf>,
         custom_title: Option<String>,
         content: &str,
         dirty: bool,
@@ -457,13 +494,7 @@ impl AksharamApp {
         cx: &mut Context<Self>,
     ) -> usize {
         let id = id.unwrap_or_else(|| self.next_stable_id());
-        let untitled_index = if file_path.is_none() && custom_title.is_none() {
-            Some(lowest_unused_untitled_index(
-                self.tabs.iter().filter_map(TabDocument::occupied_untitled_index),
-            ))
-        } else {
-            None
-        };
+        let untitled_index = None;
 
         let is_md = crate::markdown::is_markdown_path(file_path.as_deref())
             || (file_path.is_none()
@@ -533,7 +564,7 @@ impl AksharamApp {
         let mut tab = TabDocument {
             id,
             file_path,
-            pending_save_dir: None,
+            pending_save_dir,
             untitled_index,
             custom_title,
             editor,
@@ -625,7 +656,7 @@ impl AksharamApp {
                     && let Some(dir) = tab.pending_save_dir.clone()
                 {
                     let content = tab.text_string(cx);
-                    // Only create a file on disk if the note contains data.
+                    // Only materialize an implicit Untitled tab once it contains data.
                     if !content.is_empty() && fs::create_dir_all(&dir).is_ok() {
                         let target = unique_target_path(&dir, &tab.suggested_save_name());
                         if atomic_write(&target, content.as_bytes()).is_ok() {
@@ -750,9 +781,17 @@ impl AksharamApp {
             }
 
             let is_active = manifest.active_tab_id.as_deref() == Some(saved.id.as_str());
+            let pending_save_dir = if saved.file_path.is_none() {
+                saved
+                    .pending_save_dir
+                    .or_else(|| Some(self.config.active_vault_dir()))
+            } else {
+                None
+            };
             let idx = self.create_new_tab(
                 Some(saved.id),
                 saved.file_path,
+                pending_save_dir,
                 saved.custom_title,
                 &content,
                 dirty,
@@ -760,7 +799,6 @@ impl AksharamApp {
                 cx,
             );
             if let Some(tab) = self.tabs.get_mut(idx) {
-                tab.pending_save_dir = saved.pending_save_dir;
                 tab.untitled_index = saved.untitled_index;
                 tab.persisted_draft_hash = saved.draft_hash;
                 tab.set_cursor_position(saved.cursor_line, saved.cursor_col, window, cx);
@@ -795,6 +833,11 @@ impl AksharamApp {
                 prev.editor.update(cx, |editor, cx| editor.close_search(cx));
             }
             self.active_tab = index;
+            if let Some(path) = self.tabs[index].file_path.clone()
+                && path.starts_with(self.config.active_vault_dir())
+            {
+                self.focused_vault_path = Some(path);
+            }
             self.cancel_header_rename();
             if self.search_open {
                 self.sync_search_to_active_tab(cx);
@@ -1170,7 +1213,10 @@ impl AksharamApp {
                     self.session_store.remove_draft(&old_id);
                     self.tabs.clear();
                 }
-                self.create_new_tab(None, Some(path.clone()), None, &content, false, window, cx);
+                self.create_new_tab(None, Some(path.clone()), None, None, &content, false, window, cx);
+                if path.starts_with(self.config.active_vault_dir()) {
+                    self.focused_vault_path = Some(path.clone());
+                }
                 if self.config.record_saved_file_dir(&path) {
                     self.schedule_config_save(cx);
                 }
@@ -1211,6 +1257,34 @@ impl AksharamApp {
             && !force_prompt
         {
             if self.write_tab_to_path(&tab_id, path.clone(), window, cx) && close_after {
+                if let Some(ix) = self.tabs.iter().position(|t| t.id == tab_id) {
+                    self.force_close_tab(ix, window, cx);
+                }
+            }
+            return;
+        }
+
+        if existing_path.is_none() && !force_prompt {
+            let content = tab.text_string(cx);
+            let has_custom_title = tab
+                .custom_title
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty());
+            if content.is_empty() && !has_custom_title {
+                self.status_hint = Some("Empty Untitled tab (edit or rename to save)".into());
+                cx.notify();
+                return;
+            }
+            let dir = pending_dir.unwrap_or_else(|| self.current_implicit_save_dir());
+            if let Err(err) = fs::create_dir_all(&dir) {
+                window.push_notification(
+                    format!("Failed to access folder {}: {err}", dir.display()),
+                    cx,
+                );
+                return;
+            }
+            let target = unique_target_path(&dir, &suggested);
+            if self.write_tab_to_path(&tab_id, target, window, cx) && close_after {
                 if let Some(ix) = self.tabs.iter().position(|t| t.id == tab_id) {
                     self.force_close_tab(ix, window, cx);
                 }
@@ -1305,9 +1379,8 @@ impl AksharamApp {
             return;
         }
 
-        let tab_id = tab.id.clone();
         let title = tab.display_title();
-        let has_path = tab.file_path.is_some();
+        let tab_id = tab.id.clone();
         let view = cx.entity().clone();
 
         window.open_dialog(cx, move |dialog, _, cx| {
@@ -1359,7 +1432,7 @@ impl AksharamApp {
                             Button::new("save-close")
                                 .primary()
                                 .cursor_pointer()
-                                .label(if has_path { "Save" } else { "Save..." })
+                                .label("Save")
                                 .on_click(move |_, window, cx| {
                                     window.close_dialog(cx);
                                     view_save.update(cx, |this, cx| {
@@ -1386,7 +1459,7 @@ impl AksharamApp {
         }
 
         if self.tabs.is_empty() {
-            self.create_new_tab(None, None, None, "", false, window, cx);
+            self.create_implicit_untitled_tab(window, cx);
         } else {
             if self.active_tab >= self.tabs.len() {
                 self.active_tab = self.tabs.len() - 1;
@@ -1513,43 +1586,45 @@ impl AksharamApp {
         } else {
             match validate_entry_name(&trimmed) {
                 Ok(clean) => {
-                    if let Some(dir) = self.tabs[idx].pending_save_dir.clone() {
-                        let target = dir.join(&clean);
-                        if target.exists() {
-                            window.push_notification(
-                                format!("\"{clean}\" already exists in this folder"),
-                                cx,
-                            );
-                            return false;
-                        }
-                        if let Err(err) = fs::create_dir_all(&dir)
-                            .map_err(anyhow::Error::from)
-                            .and_then(|()| {
-                                atomic_write(&target, self.tabs[idx].text_string(cx).as_bytes())
-                            })
-                        {
-                            window.push_notification(format!("Could not create note: {err}"), cx);
-                            return false;
-                        }
-                        self.tabs[idx].file_path = Some(target);
-                        self.tabs[idx].pending_save_dir = None;
-                        self.tabs[idx].custom_title = None;
-                        self.tabs[idx].untitled_index = None;
-                        self.tabs[idx].sync_markdown_mode(cx);
-                        self.tabs[idx].mark_clean_on_disk();
-                        self.tabs[idx].persisted_draft_hash = None;
-                        self.session_store.remove_draft(tab_id);
-                        self.expanded_dirs.insert(dir);
-                        self.status_hint = Some(format!("Created {clean}").into());
-                        self.refresh_vault_tree(cx);
-                        self.persist_session_snapshot(cx);
-                    } else {
-                        self.tabs[idx].custom_title = Some(clean.clone());
-                        self.tabs[idx].untitled_index = None;
-                        self.tabs[idx].sync_markdown_mode(cx);
-                        self.status_hint = Some(format!("Named {clean}").into());
-                        self.persist_session_snapshot(cx);
+                    if clean == self.tabs[idx].display_title()
+                        && self.tabs[idx].text_string(cx).is_empty()
+                    {
+                        return true;
                     }
+                    let dir = self.tabs[idx]
+                        .pending_save_dir
+                        .clone()
+                        .unwrap_or_else(|| self.current_implicit_save_dir());
+                    let target = dir.join(&clean);
+                    if target.exists() {
+                        window.push_notification(
+                            format!("\"{clean}\" already exists in this folder"),
+                            cx,
+                        );
+                        return false;
+                    }
+                    if let Err(err) = fs::create_dir_all(&dir)
+                        .map_err(anyhow::Error::from)
+                        .and_then(|()| {
+                            atomic_write(&target, self.tabs[idx].text_string(cx).as_bytes())
+                        })
+                    {
+                        window.push_notification(format!("Could not create file: {err}"), cx);
+                        return false;
+                    }
+                    self.tabs[idx].file_path = Some(target.clone());
+                    self.tabs[idx].pending_save_dir = None;
+                    self.tabs[idx].custom_title = None;
+                    self.tabs[idx].untitled_index = None;
+                    self.tabs[idx].sync_markdown_mode(cx);
+                    self.tabs[idx].mark_clean_on_disk();
+                    self.tabs[idx].persisted_draft_hash = None;
+                    self.session_store.remove_draft(tab_id);
+                    self.expanded_dirs.insert(dir);
+                    self.focused_vault_path = Some(target);
+                    self.status_hint = Some(format!("Created {clean}").into());
+                    self.refresh_vault_tree(cx);
+                    self.persist_session_snapshot(cx);
                     cx.notify();
                     true
                 }
@@ -1683,6 +1758,7 @@ impl AksharamApp {
                         this.config.default_save_dir = Some(dir);
                     }
                     this.expanded_dirs.clear();
+                    this.focused_vault_path = None;
                     this.refresh_vault_tree(cx);
                     this.schedule_config_save(cx);
                     cx.notify();
@@ -1692,21 +1768,32 @@ impl AksharamApp {
         .detach();
     }
 
-    fn create_note_in_dir(&mut self, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let reserved: HashSet<String> = self
-            .tabs
-            .iter()
-            .filter(|t| t.file_path.is_none() && t.pending_save_dir.as_ref() == Some(&dir))
-            .filter_map(|t| t.custom_title.clone())
-            .collect();
-        let name = next_unique_note_name(&dir, "Note", &reserved);
-        self.expanded_dirs.insert(dir.clone());
-        let idx = self.create_new_tab(None, None, Some(name), "", false, window, cx);
-        if let Some(tab) = self.tabs.get_mut(idx) {
-            tab.pending_save_dir = Some(dir);
-            tab.untitled_index = None;
+    fn create_untitled_in_dir(
+        &mut self,
+        dir: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(err) = fs::create_dir_all(&dir) {
+            window.push_notification(format!("Could not create file: {err}"), cx);
+            return;
         }
-        self.status_hint = Some("New note (saves when edited or renamed)".into());
+        let untitled_index = self.next_untitled_index_for_dir(&dir);
+        let desired_name = format!("Untitled-{untitled_index}.txt");
+        let target = unique_target_path(&dir, &desired_name);
+        if let Err(err) = atomic_write(&target, b"") {
+            window.push_notification(format!("Could not create file: {err}"), cx);
+            return;
+        }
+        self.expanded_dirs.insert(dir);
+        self.focused_vault_path = Some(target.clone());
+        self.create_new_tab(None, Some(target.clone()), None, None, "", false, window, cx);
+        let file_name = target
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("Untitled");
+        self.status_hint = Some(format!("Created {file_name}").into());
+        self.refresh_vault_tree(cx);
         self.persist_session_snapshot(cx);
         cx.notify();
     }
@@ -1862,7 +1949,7 @@ impl AksharamApp {
             let view_ok = view.clone();
 
             dialog
-                .title(if is_dir { "Rename Folder" } else { "Rename Note" })
+                .title(if is_dir { "Rename Folder" } else { "Rename File" })
                 .w(px(380.))
                 .rounded(cx.theme().radius_lg)
                 .overflow_hidden()
@@ -1986,7 +2073,7 @@ impl AksharamApp {
             let path_del = target_path.clone();
             let view_del = view.clone();
             dialog
-                .title(if is_dir { "Delete Folder" } else { "Delete Note" })
+                .title(if is_dir { "Delete Folder" } else { "Delete File" })
                 .w(px(400.))
                 .rounded(cx.theme().radius_lg)
                 .overflow_hidden()
@@ -2350,15 +2437,15 @@ impl AksharamApp {
                             .gap_0p5()
                             .items_center()
                             .child(
-                                Button::new("vault-new-note")
+                                Button::new("vault-new-untitled")
                                     .ghost()
                                     .small()
                                     .cursor_pointer()
                                     .icon(Icon::from(LucideIcon::FilePlus).size(px(16.)))
-                                    .tooltip("New Note in Vault")
+                                    .tooltip("New Untitled in Vault")
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         let dir = this.config.active_vault_dir();
-                                        this.create_note_in_dir(dir, window, cx);
+                                        this.create_untitled_in_dir(dir, window, cx);
                                     })),
                             )
                             .child(
@@ -2483,10 +2570,10 @@ impl AksharamApp {
                         let v2 = view_menu_bg.clone();
                         let r1 = root_menu_bg.clone();
                         let r2 = root_menu_bg.clone();
-                        menu.item(PopupMenuItem::new("New Note").on_click(
+                        menu.item(PopupMenuItem::new("New Untitled").on_click(
                             move |_, window, cx| {
                                 v1.update(cx, |this, cx| {
-                                    this.create_note_in_dir(r1.clone(), window, cx);
+                                    this.create_untitled_in_dir(r1.clone(), window, cx);
                                 });
                             },
                         ))
@@ -2523,22 +2610,22 @@ impl AksharamApp {
                                 .px_3()
                                 .py_4()
                                 .child(
-                                    Label::new("This vault folder has no notes yet.")
+                                    Label::new("This vault folder is empty.")
                                         .text_xs()
                                         .text_color(theme.muted_foreground),
                                 )
                                 .child(
-                                    Button::new("empty-new-note")
+                                    Button::new("empty-new-untitled")
                                         .small()
                                         .secondary()
                                         .cursor_pointer()
                                         .icon(
                                             Icon::from(LucideIcon::FilePlus).size(px(15.)),
                                         )
-                                        .label("Create First Note")
+                                        .label("New Untitled")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             let dir = this.config.active_vault_dir();
-                                            this.create_note_in_dir(dir, window, cx);
+                                            this.create_untitled_in_dir(dir, window, cx);
                                         })),
                                 ),
                         )
@@ -2591,6 +2678,11 @@ impl AksharamApp {
                                                 };
                                                 let is_active = !is_dir
                                                     && active_file_list
+                                                        .as_ref()
+                                                        .is_some_and(|p| p == &path);
+                                                let is_focused_dir = is_dir
+                                                    && this
+                                                        .focused_vault_path
                                                         .as_ref()
                                                         .is_some_and(|p| p == &path);
                                                 let view_menu = view_list.clone();
@@ -2672,13 +2764,23 @@ impl AksharamApp {
                                                                 )
                                                                 .font_medium()
                                                         })
-                                                        .when(!is_active, |this| {
+                                                        .when(is_focused_dir, |this| {
+                                                            this.bg(
+                                                                theme.sidebar_accent.opacity(0.45),
+                                                            )
+                                                            .text_color(
+                                                                theme.sidebar_accent_foreground,
+                                                            )
+                                                        })
+                                                        .when(!is_active && !is_focused_dir, |this| {
                                                             this.hover(|s| {
                                                                 s.bg(theme.sidebar_accent.opacity(0.65))
                                                             })
                                                         })
                                                         .on_click(cx.listener(
                                                             move |this, _, window, cx| {
+                                                                this.focused_vault_path =
+                                                                    Some(path.clone());
                                                                 if is_dir {
                                                                     if this.vault_search_open {
                                                                         this.reveal_vault_dir(&path, cx);
@@ -2718,11 +2820,11 @@ impl AksharamApp {
                                                             if is_dir {
                                                                 menu.item(
                                                                     PopupMenuItem::new(
-                                                                        "New Note Here",
+                                                                        "New Untitled Here",
                                                                     )
                                                                     .on_click(move |_, window, cx| {
                                                                         v1.update(cx, |this, cx| {
-                                                                            this.create_note_in_dir(
+                                                                            this.create_untitled_in_dir(
                                                                                 pm1.clone(),
                                                                                 window,
                                                                                 cx,
@@ -2786,10 +2888,10 @@ impl AksharamApp {
                                                                 )
                                                                 .separator()
                                                                 .item(
-                                                                    PopupMenuItem::new("New Note")
+                                                                    PopupMenuItem::new("New Untitled")
                                                                         .on_click(move |_, window, cx| {
                                                                             v2.update(cx, |this, cx| {
-                                                                                this.create_note_in_dir(
+                                                                                this.create_untitled_in_dir(
                                                                                     pm1.clone(),
                                                                                     window,
                                                                                     cx,
@@ -3309,7 +3411,7 @@ impl Render for SettingsView {
             ),
             SettingsSection::VaultFiles => (
                 "Vault & Files",
-                "Configure your Notes Vault folder and default save location.",
+                "Configure your Vault folder and default save location.",
             ),
             SettingsSection::SavingStatus => (
                 "Saving & Status",
@@ -3862,7 +3964,7 @@ impl Render for SettingsView {
                         .gap_2()
                         .border_b_1()
                         .border_color(theme.border)
-                        .child(Label::new("Notes Vault Folder").text_sm().font_medium())
+                        .child(Label::new("Vault Folder").text_sm().font_medium())
                         .child(
                             Label::new("Root folder browsed in the left sidebar tree")
                                 .text_xs()
@@ -4014,7 +4116,7 @@ impl Render for SettingsView {
             SettingsSection::SavingStatus => v_flex()
                 .child(setting_row(
                     "Auto-Save Files",
-                    "Save file-backed notes after typing pauses (reduces SSD wear)",
+                    "Save file-backed files after typing pauses (reduces SSD wear)",
                     &theme,
                     true,
                     Switch::new("setting-autosave")
@@ -4757,7 +4859,7 @@ impl Render for AksharamApp {
             .overflow_hidden()
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &NewTab, window, cx| {
-                this.create_new_tab(None, None, None, "", false, window, cx);
+                this.create_implicit_untitled_tab(window, cx);
                 this.persist_session_snapshot(cx);
             }))
             .on_action(cx.listener(|this, _: &OpenFile, window, cx| {
@@ -5285,8 +5387,8 @@ impl Render for AksharamApp {
                                                     )
                                                     .tooltip("New Tab (Ctrl+N)")
                                                     .on_click(cx.listener(|this, _, window, cx| {
-                                                        this.create_new_tab(
-                                                            None, None, None, "", false, window, cx,
+                                                        this.create_implicit_untitled_tab(
+                                                            window, cx,
                                                         );
                                                         this.persist_session_snapshot(cx);
                                                     })),

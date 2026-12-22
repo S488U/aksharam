@@ -320,8 +320,52 @@ pub fn validate_entry_name(raw: &str) -> Result<String> {
     Ok(trimmed.to_string())
 }
 
-/// Picks a unique filename (e.g. `Note.txt`, `Note-2.txt`) inside `dir`
+/// Collects canonical `Untitled-<N>` indices already present as files in `dir`.
+pub fn existing_untitled_indices_in_dir(dir: &Path) -> HashSet<usize> {
+    let mut used = HashSet::new();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return used;
+    };
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_dir() {
+            continue;
+        }
+        let path = entry.path();
+        if let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+            && let Some(idx) = crate::editor_tab::parse_untitled_title_index(stem)
+        {
+            used.insert(idx);
+        }
+    }
+    used
+}
+
+/// Resolves the target directory for an implicit Untitled tab from the
+/// currently focused vault path, falling back to `vault_root`.
+pub fn resolve_implicit_save_dir(vault_root: &Path, focused_path: Option<&Path>) -> PathBuf {
+    let Some(focused) = focused_path else {
+        return vault_root.to_path_buf();
+    };
+    if !focused.starts_with(vault_root) {
+        return vault_root.to_path_buf();
+    }
+    if focused.is_dir() {
+        focused.to_path_buf()
+    } else {
+        focused
+            .parent()
+            .filter(|p| p.starts_with(vault_root) && p.is_dir())
+            .unwrap_or(vault_root)
+            .to_path_buf()
+    }
+}
+
+/// Picks a unique filename (e.g. `Untitled-1.txt`, `Untitled-2.txt`) inside `dir`
 /// without creating a file on disk, avoiding any names in `reserved_names`.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn next_unique_note_name(
     dir: &Path,
     base_stem: &str,
@@ -562,6 +606,52 @@ mod tests {
         let dir_results = search_vault_entries(&root, "work", 50);
         assert_eq!(dir_results.len(), 1);
         assert!(dir_results[0].is_dir);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolve_implicit_save_dir_handles_folders_files_and_outside_paths() {
+        let root = temp_dir("implicit_dir");
+        let sub = root.join("packaging").join("arch");
+        fs::create_dir_all(&sub).unwrap();
+        let pkg = sub.join("PKGBUILD");
+        fs::write(&pkg, "pkgname=test").unwrap();
+        let outside = temp_dir("implicit_outside");
+        fs::create_dir_all(&outside).unwrap();
+
+        assert_eq!(resolve_implicit_save_dir(&root, None), root);
+        assert_eq!(resolve_implicit_save_dir(&root, Some(&sub)), sub);
+        assert_eq!(resolve_implicit_save_dir(&root, Some(&pkg)), sub);
+        assert_eq!(resolve_implicit_save_dir(&root, Some(&outside)), root);
+        assert_eq!(
+            resolve_implicit_save_dir(&root, Some(&sub.join("deleted.txt"))),
+            sub
+        );
+        assert_eq!(
+            resolve_implicit_save_dir(&root, Some(&root.join("missing_dir"))),
+            root
+        );
+
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn existing_untitled_indices_in_dir_scans_files_only() {
+        let root = temp_dir("untitled_scan");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("Untitled-1.txt"), "").unwrap();
+        fs::write(root.join("Untitled-3.md"), "").unwrap();
+        fs::write(root.join("Untitled-0.txt"), "").unwrap();
+        fs::write(root.join("Untitled-02.txt"), "").unwrap();
+        fs::write(root.join("Untitled-4.backup.txt"), "").unwrap();
+        fs::create_dir(root.join("Untitled-5")).unwrap();
+
+        let used = existing_untitled_indices_in_dir(&root);
+        assert!(used.contains(&1));
+        assert!(used.contains(&3));
+        assert_eq!(used.len(), 2);
 
         let _ = fs::remove_dir_all(&root);
     }
