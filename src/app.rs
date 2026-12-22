@@ -816,9 +816,7 @@ impl AksharamApp {
             self.search_anim_epoch = self.search_anim_epoch.wrapping_add(1);
         }
         self.search_open = true;
-        if replace {
-            self.replace_open = true;
-        }
+        self.replace_open = replace;
         if let Some(tab) = self.active_tab() {
             let selected = tab.editor.read(cx).selected_text().to_string();
             if !selected.is_empty() && !selected.contains('\n') {
@@ -828,7 +826,13 @@ impl AksharamApp {
             }
         }
         self.sync_search_to_active_tab(cx);
-        self.search_input.update(cx, |s, cx| {
+        let focus_replace = replace && !self.search_input.read(cx).value().is_empty();
+        let target_input = if focus_replace {
+            &self.replace_input
+        } else {
+            &self.search_input
+        };
+        target_input.update(cx, |s, cx| {
             s.focus(window, cx);
             s.select_all(window, cx);
         });
@@ -840,6 +844,7 @@ impl AksharamApp {
             return;
         }
         self.search_open = false;
+        self.replace_open = false;
         for tab in &self.tabs {
             tab.editor.update(cx, |editor, cx| editor.close_search(cx));
         }
@@ -974,8 +979,17 @@ impl AksharamApp {
                                 .size(px(14.)),
                             )
                             .tooltip("Toggle Replace")
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 this.replace_open = !this.replace_open;
+                                let target_input = if this.replace_open {
+                                    &this.replace_input
+                                } else {
+                                    &this.search_input
+                                };
+                                target_input.update(cx, |s, cx| {
+                                    s.focus(window, cx);
+                                    s.select_all(window, cx);
+                                });
                                 cx.notify();
                             })),
                     )
