@@ -39,9 +39,22 @@ pub struct SessionManifest {
 /// - Stale draft files for closed or cleanly saved tabs are pruned automatically.
 pub struct SessionStore {
     data_dir: PathBuf,
+    enabled: bool,
 }
 
 impl SessionStore {
+    /// Returns an isolated no-op store that never reads, writes, or deletes session files.
+    pub fn disabled() -> Self {
+        Self {
+            data_dir: PathBuf::new(),
+            enabled: false,
+        }
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
     pub fn default_store() -> Self {
         let data_dir = if let Some(proj) = ProjectDirs::from(
             crate::brand::XDG_QUALIFIER,
@@ -71,12 +84,18 @@ impl SessionStore {
                 }
             }
         }
-        Self { data_dir }
+        Self {
+            data_dir,
+            enabled: true,
+        }
     }
 
     #[cfg(test)]
     pub fn with_dir(data_dir: PathBuf) -> Self {
-        Self { data_dir }
+        Self {
+            data_dir,
+            enabled: true,
+        }
     }
 
     fn manifest_path(&self) -> PathBuf {
@@ -92,11 +111,17 @@ impl SessionStore {
     }
 
     pub fn load_manifest(&self) -> Option<SessionManifest> {
+        if !self.enabled {
+            return None;
+        }
         let raw = fs::read_to_string(self.manifest_path()).ok()?;
         serde_json::from_str(&raw).ok()
     }
 
     pub fn load_draft(&self, tab_id: &str) -> Option<String> {
+        if !self.enabled {
+            return None;
+        }
         fs::read_to_string(self.draft_path(tab_id)).ok()
     }
 
@@ -110,6 +135,9 @@ impl SessionStore {
     ) -> Result<(u64, bool)> {
         let bytes = content.as_bytes();
         let hash = content_hash(bytes);
+        if !self.enabled {
+            return Ok((hash, false));
+        }
         let path = self.draft_path(tab_id);
         if known_persisted_hash == Some(hash) && path.exists() {
             return Ok((hash, false));
@@ -119,6 +147,9 @@ impl SessionStore {
     }
 
     pub fn remove_draft(&self, tab_id: &str) {
+        if !self.enabled {
+            return;
+        }
         let path = self.draft_path(tab_id);
         if path.exists() {
             let _ = fs::remove_file(path);
@@ -127,6 +158,9 @@ impl SessionStore {
 
     /// Saves the manifest if changed, and prunes orphan draft files not referenced as `has_draft`.
     pub fn save_manifest(&self, manifest: &SessionManifest) -> Result<bool> {
+        if !self.enabled {
+            return Ok(false);
+        }
         let active_drafts: HashSet<String> = manifest
             .tabs
             .iter()
@@ -150,6 +184,9 @@ impl SessionStore {
     }
 
     pub fn clear(&self) {
+        if !self.enabled {
+            return;
+        }
         let _ = fs::remove_file(self.manifest_path());
         if let Ok(entries) = fs::read_dir(self.drafts_dir()) {
             for entry in entries.flatten() {
@@ -232,5 +269,20 @@ mod tests {
         assert!(legacy.tabs.is_empty());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn disabled_session_store_is_a_noop() {
+        let store = SessionStore::disabled();
+        assert!(!store.is_enabled());
+        assert!(store.load_manifest().is_none());
+        assert!(store.load_draft("tab-1").is_none());
+        let (_hash, wrote) = store
+            .persist_draft_if_needed("tab-1", "content", None)
+            .unwrap();
+        assert!(!wrote);
+        assert!(!store.save_manifest(&SessionManifest::default()).unwrap());
+        store.remove_draft("tab-1");
+        store.clear();
     }
 }

@@ -54,36 +54,73 @@ impl AssetSource for ThemeAwareAssets {
     }
 }
 
-fn main() {
-    let mut cli_paths: Vec<std::path::PathBuf> = Vec::new();
-    let mut open_about = false;
-    for arg in std::env::args().skip(1) {
-        match arg.as_str() {
+#[derive(Debug, Default, PartialEq, Eq)]
+struct CliArgs {
+    paths: Vec<std::path::PathBuf>,
+    open_about: bool,
+    no_session: bool,
+    show_version: bool,
+    show_help: bool,
+}
+
+fn parse_cli_args<I, S>(args: I) -> CliArgs
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut parsed = CliArgs::default();
+    let mut after_double_dash = false;
+    for raw in args {
+        let arg = raw.as_ref();
+        if after_double_dash {
+            parsed.paths.push(arg.into());
+            continue;
+        }
+        match arg {
+            "--" => after_double_dash = true,
             "-v" | "-V" | "--version" => {
-                println!(
-                    "{} {} ({}, {})",
-                    brand::APP_NAME,
-                    brand::APP_VERSION,
-                    brand::APP_CATEGORY,
-                    brand::APP_TYPE
-                );
-                return;
+                parsed.show_version = true;
+                return parsed;
             }
             "-h" | "--help" => {
-                println!(
-                    "{} ({}) v{}\n{}\n\nUsage: {} [OPTIONS] [FILES...]\n\nOptions:\n  --about       Open Settings to the About view\n  -v, --version Print version information and exit\n  -h, --help    Print this help message and exit",
-                    brand::APP_NAME,
-                    brand::APP_SYMBOL,
-                    brand::APP_VERSION,
-                    brand::APP_DESCRIPTION,
-                    brand::APP_SLUG
-                );
-                return;
+                parsed.show_help = true;
+                return parsed;
             }
-            "--about" => open_about = true,
-            _ => cli_paths.push(arg.into()),
+            "--about" => parsed.open_about = true,
+            "--no-session" => parsed.no_session = true,
+            _ => parsed.paths.push(arg.into()),
         }
     }
+    parsed
+}
+
+fn main() {
+    let cli = parse_cli_args(std::env::args().skip(1));
+    if cli.show_version {
+        println!(
+            "{} {} ({}, {})",
+            brand::APP_NAME,
+            brand::APP_VERSION,
+            brand::APP_CATEGORY,
+            brand::APP_TYPE
+        );
+        return;
+    }
+    if cli.show_help {
+        println!(
+            "{} ({}) v{}\n{}\n\nUsage: {} [OPTIONS] [FILES...]\n\nOptions:\n  --no-session  Open without restoring or modifying the saved session\n  --about       Open Settings to the About view\n  -v, --version Print version information and exit\n  -h, --help    Print this help message and exit",
+            brand::APP_NAME,
+            brand::APP_SYMBOL,
+            brand::APP_VERSION,
+            brand::APP_DESCRIPTION,
+            brand::APP_SLUG
+        );
+        return;
+    }
+
+    let cli_paths = cli.paths;
+    let open_about = cli.open_about;
+    let no_session = cli.no_session;
 
     gpui_kit::application()
         .with_assets(ThemeAwareAssets)
@@ -113,8 +150,33 @@ fn main() {
             };
 
             gpui_kit::open_window(options, cx, move |window, cx| {
-                cx.new(|cx| AksharamApp::new(cli_paths, open_about, window, cx))
+                cx.new(|cx| AksharamApp::new(cli_paths, open_about, no_session, window, cx))
             })
             .detach_and_log_err(cx);
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_cli_args_handles_no_session_and_double_dash() {
+        let parsed = parse_cli_args(["--no-session", "a.txt", "--about", "--", "--weird.md"]);
+        assert!(parsed.no_session);
+        assert!(parsed.open_about);
+        assert!(!parsed.show_help);
+        assert!(!parsed.show_version);
+        assert_eq!(
+            parsed.paths,
+            vec![
+                std::path::PathBuf::from("a.txt"),
+                std::path::PathBuf::from("--weird.md"),
+            ]
+        );
+
+        let default = parse_cli_args(["file.txt"]);
+        assert!(!default.no_session);
+        assert_eq!(default.paths, vec![std::path::PathBuf::from("file.txt")]);
+    }
 }

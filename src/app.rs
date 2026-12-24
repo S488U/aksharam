@@ -182,6 +182,7 @@ pub struct AksharamApp {
     active_tab: usize,
     next_tab_seq: u64,
     config: AppConfig,
+    sidebar_open: bool,
     session_store: SessionStore,
     tab_scroll_handle: ScrollHandle,
     vault_scroll_handle: UniformListScrollHandle,
@@ -226,6 +227,7 @@ impl AksharamApp {
     pub fn new(
         cli_paths: Vec<PathBuf>,
         open_about: bool,
+        no_session: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -288,13 +290,23 @@ impl AksharamApp {
         let (watch_tx, watch_rx) = async_channel::bounded(1);
         let vault_watcher = VaultWatcher::new(watch_tx).ok();
 
-        let session_store = SessionStore::default_store();
+        let session_store = if no_session {
+            SessionStore::disabled()
+        } else {
+            SessionStore::default_store()
+        };
+        let sidebar_open = if no_session {
+            false
+        } else {
+            config.sidebar_open
+        };
         let mut app = Self {
             focus_handle: cx.focus_handle(),
             tabs: Vec::new(),
             active_tab: 0,
             next_tab_seq: 1,
             config,
+            sidebar_open,
             session_store,
             tab_scroll_handle: ScrollHandle::new(),
             vault_scroll_handle: UniformListScrollHandle::new(),
@@ -334,7 +346,7 @@ impl AksharamApp {
             _search_subs: vec![search_sub, replace_sub],
         };
 
-        if app.config.restore_session {
+        if app.config.restore_session && app.session_store.is_enabled() {
             app.restore_session(window, cx);
         }
 
@@ -706,7 +718,7 @@ impl AksharamApp {
     }
 
     fn persist_session_snapshot(&mut self, cx: &App) {
-        if !self.config.restore_session {
+        if !self.config.restore_session || !self.session_store.is_enabled() {
             return;
         }
         let mut session_tabs = Vec::with_capacity(self.tabs.len());
@@ -1810,8 +1822,8 @@ impl AksharamApp {
         cx: &mut Context<Self>,
     ) {
         self.cancel_header_rename();
-        if !self.config.sidebar_open {
-            self.config.sidebar_open = true;
+        if !self.sidebar_open {
+            self.sidebar_open = true;
             self.sidebar_anim_epoch = self.sidebar_anim_epoch.wrapping_add(1);
         }
 
@@ -2358,12 +2370,15 @@ impl AksharamApp {
     }
 
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
-        self.config.sidebar_open = !self.config.sidebar_open;
+        self.sidebar_open = !self.sidebar_open;
         self.sidebar_anim_epoch = self.sidebar_anim_epoch.wrapping_add(1);
-        if self.config.sidebar_open {
+        if self.sidebar_open {
             self.refresh_vault_tree(cx);
         }
-        self.schedule_config_save(cx);
+        if self.session_store.is_enabled() {
+            self.config.sidebar_open = self.sidebar_open;
+            self.schedule_config_save(cx);
+        }
         cx.notify();
     }
 
@@ -3333,7 +3348,7 @@ impl AksharamApp {
             .rounded_bl(bottom_left_radius);
 
         if animations_on && self.sidebar_anim_epoch > 0 {
-            let opening = self.config.sidebar_open;
+            let opening = self.sidebar_open;
             outer
                 .child(inner)
                 .with_animation(
@@ -3345,7 +3360,7 @@ impl AksharamApp {
                     },
                 )
                 .into_any_element()
-        } else if self.config.sidebar_open {
+        } else if self.sidebar_open {
             outer.w(px(248.)).child(inner).into_any_element()
         } else {
             div().w(px(0.)).h_full().into_any_element()
@@ -5015,7 +5030,7 @@ impl Focusable for AksharamApp {
 impl Render for AksharamApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let radii = window_corner_radii(window, cx);
-        let sidebar_open = self.config.sidebar_open;
+        let sidebar_open = self.sidebar_open;
         let sidebar_el = if sidebar_open || (self.config.animations_enabled && self.sidebar_anim_epoch > 0)
         {
             Some(self.render_sidebar(radii.bottom_left, window, cx))
