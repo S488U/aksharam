@@ -405,7 +405,7 @@ impl AksharamApp {
             app.open_path(path, window, cx);
         }
 
-        if app.tabs.is_empty() {
+        if app.tabs.is_empty() && !first_run_pending {
             app.create_implicit_untitled_tab(window, cx);
         } else if !first_run_pending {
             app.focus_active_editor(window, cx);
@@ -1998,7 +1998,15 @@ impl AksharamApp {
         self.first_run_vault_base = None;
         self.first_run_existing_dir = None;
         self._first_run_sub = None;
-        self.apply_vault_dir(dir, cx);
+        self.apply_vault_dir(dir.clone(), cx);
+        for tab in &mut self.tabs {
+            if tab.file_path.is_none() {
+                tab.pending_save_dir = Some(dir.clone());
+            }
+        }
+        if self.tabs.is_empty() {
+            self.create_implicit_untitled_tab(window, cx);
+        }
         self.status_hint = Some(status.into());
         self.focus_active_editor(window, cx);
         cx.notify();
