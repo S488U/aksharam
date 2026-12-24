@@ -4,6 +4,7 @@ mod config;
 mod edge_scrollbar;
 mod editor_tab;
 mod fs_util;
+mod ipc;
 mod markdown;
 mod session;
 mod shortcuts;
@@ -118,9 +119,26 @@ fn main() {
         return;
     }
 
-    let cli_paths = cli.paths;
+    let cwd = std::env::current_dir().ok();
+    let cli_paths = ipc::resolve_cli_paths(&cli.paths, cwd.as_deref());
     let open_about = cli.open_about;
     let no_session = cli.no_session;
+
+    let (ipc_server, ipc_rx) = if no_session {
+        (None, None)
+    } else {
+        let socket_path = ipc::default_socket_path();
+        let msg = ipc::IpcMessage {
+            paths: cli_paths.clone(),
+            open_about,
+        };
+        if ipc::try_send(&socket_path, &msg) {
+            return;
+        }
+        let (tx, rx) = async_channel::unbounded();
+        let server = ipc::IpcServer::bind(socket_path, tx).ok();
+        (server, Some(rx))
+    };
 
     gpui_kit::application()
         .with_assets(ThemeAwareAssets)
@@ -150,7 +168,9 @@ fn main() {
             };
 
             gpui_kit::open_window(options, cx, move |window, cx| {
-                cx.new(|cx| AksharamApp::new(cli_paths, open_about, no_session, window, cx))
+                cx.new(|cx| {
+                    AksharamApp::new(cli_paths, open_about, no_session, ipc_server, ipc_rx, window, cx)
+                })
             })
             .detach_and_log_err(cx);
         });

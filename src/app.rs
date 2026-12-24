@@ -3,6 +3,7 @@ use crate::config::{AppConfig, AppThemeMode};
 use crate::edge_scrollbar::EdgeScrollbar;
 use crate::editor_tab::{TabDocument, lowest_unused_untitled_index};
 use crate::fs_util::atomic_write;
+use crate::ipc::{IpcMessage, IpcServer};
 use crate::markdown::{MarkdownStyleResolver, markdown_highlighter_factory, url_at_position};
 use crate::session::{SessionManifest, SessionStore, SessionTab};
 use crate::shortcuts::{ShortcutAction, apply_keybindings, validate_keystroke_string};
@@ -184,6 +185,7 @@ pub struct AksharamApp {
     config: AppConfig,
     sidebar_open: bool,
     session_store: SessionStore,
+    _ipc_server: Option<IpcServer>,
     tab_scroll_handle: ScrollHandle,
     vault_scroll_handle: UniformListScrollHandle,
     vault_entries: Vec<VaultEntry>,
@@ -228,6 +230,8 @@ impl AksharamApp {
         cli_paths: Vec<PathBuf>,
         open_about: bool,
         no_session: bool,
+        ipc_server: Option<IpcServer>,
+        ipc_rx: Option<async_channel::Receiver<IpcMessage>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -308,6 +312,7 @@ impl AksharamApp {
             config,
             sidebar_open,
             session_store,
+            _ipc_server: ipc_server,
             tab_scroll_handle: ScrollHandle::new(),
             vault_scroll_handle: UniformListScrollHandle::new(),
             vault_entries: Vec::new(),
@@ -379,6 +384,30 @@ impl AksharamApp {
             }
         })
         .detach();
+
+        if let Some(rx) = ipc_rx {
+            cx.spawn_in(window, async move |this: WeakEntity<Self>, cx| {
+                while let Ok(msg) = rx.recv().await {
+                    let Ok(_) = this.update_in(cx, |this, window, cx| {
+                        for path in msg.paths {
+                            this.open_path(path, window, cx);
+                        }
+                        if msg.open_about {
+                            this.open_settings_dialog_section(
+                                SettingsSection::About,
+                                window,
+                                cx,
+                            );
+                        }
+                        window.activate_window();
+                        cx.notify();
+                    }) else {
+                        break;
+                    };
+                }
+            })
+            .detach();
+        }
 
         let view_weak = cx.entity().downgrade();
         window.on_window_should_close(cx, move |_window, cx| {
@@ -779,6 +808,7 @@ impl AksharamApp {
     fn flush_on_exit(&mut self, cx: &mut Context<Self>) {
         self.run_auto_save_and_session_flush(cx);
         let _ = self.config.save();
+        self._ipc_server = None;
     }
 
     fn restore_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
