@@ -448,13 +448,9 @@ impl AksharamApp {
         format!("tab-{nanos}-{seq}")
     }
 
-    fn current_implicit_save_dir(&self) -> PathBuf {
+    fn current_vault_target_dir(&self) -> PathBuf {
         let root = self.config.active_vault_dir();
-        let focused = self
-            .focused_vault_path
-            .as_deref()
-            .or_else(|| self.active_tab().and_then(|t| t.file_path.as_deref()));
-        resolve_implicit_save_dir(&root, focused)
+        resolve_implicit_save_dir(&root, self.focused_vault_path.as_deref())
     }
 
     fn next_untitled_index_for_dir(&self, dir: &Path) -> usize {
@@ -472,7 +468,7 @@ impl AksharamApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> usize {
-        let dir = self.current_implicit_save_dir();
+        let dir = self.current_vault_target_dir();
         let untitled_index = self.next_untitled_index_for_dir(&dir);
         let idx = self.create_new_tab(None, None, Some(dir), None, "", false, window, cx);
         if let Some(tab) = self.tabs.get_mut(idx) {
@@ -811,6 +807,11 @@ impl AksharamApp {
 
         if !self.tabs.is_empty() {
             self.active_tab = restored_active.min(self.tabs.len() - 1);
+            if let Some(path) = self.tabs[self.active_tab].file_path.clone()
+                && path.starts_with(self.config.active_vault_dir())
+            {
+                self.focused_vault_path = Some(path);
+            }
             self.focus_active_editor(window, cx);
         }
     }
@@ -1275,7 +1276,7 @@ impl AksharamApp {
                 cx.notify();
                 return;
             }
-            let dir = pending_dir.unwrap_or_else(|| self.current_implicit_save_dir());
+            let dir = pending_dir.unwrap_or_else(|| self.current_vault_target_dir());
             if let Err(err) = fs::create_dir_all(&dir) {
                 window.push_notification(
                     format!("Failed to access folder {}: {err}", dir.display()),
@@ -1594,7 +1595,7 @@ impl AksharamApp {
                     let dir = self.tabs[idx]
                         .pending_save_dir
                         .clone()
-                        .unwrap_or_else(|| self.current_implicit_save_dir());
+                        .unwrap_or_else(|| self.current_vault_target_dir());
                     let target = dir.join(&clean);
                     if target.exists() {
                         window.push_notification(
@@ -1813,7 +1814,8 @@ impl AksharamApp {
                     return false;
                 }
                 self.expanded_dirs.insert(parent_dir.to_path_buf());
-                self.expanded_dirs.insert(target);
+                self.expanded_dirs.insert(target.clone());
+                self.focused_vault_path = Some(target);
                 self.refresh_vault_tree(cx);
                 self.status_hint = Some(format!("Created folder {clean}").into());
                 cx.notify();
@@ -2442,9 +2444,9 @@ impl AksharamApp {
                                     .small()
                                     .cursor_pointer()
                                     .icon(Icon::from(LucideIcon::FilePlus).size(px(16.)))
-                                    .tooltip("New Untitled in Vault")
+                                    .tooltip("New Untitled")
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        let dir = this.config.active_vault_dir();
+                                        let dir = this.current_vault_target_dir();
                                         this.create_untitled_in_dir(dir, window, cx);
                                     })),
                             )
@@ -2454,9 +2456,9 @@ impl AksharamApp {
                                     .small()
                                     .cursor_pointer()
                                     .icon(Icon::from(LucideIcon::FolderPlus).size(px(16.)))
-                                    .tooltip("New Folder in Vault")
+                                    .tooltip("New Folder")
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        let dir = this.config.active_vault_dir();
+                                        let dir = this.current_vault_target_dir();
                                         this.prompt_new_folder(dir, window, cx);
                                     })),
                             )
@@ -2551,6 +2553,11 @@ impl AksharamApp {
                     .w_full()
                     .px_2()
                     .pt_2()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if this.focused_vault_path.take().is_some() {
+                            cx.notify();
+                        }
+                    }))
                     .drag_over::<DraggedVaultEntry>(|style, _, _, cx| {
                         style.bg(cx.theme().sidebar_accent.opacity(0.35))
                     })
@@ -2779,6 +2786,7 @@ impl AksharamApp {
                                                         })
                                                         .on_click(cx.listener(
                                                             move |this, _, window, cx| {
+                                                                cx.stop_propagation();
                                                                 this.focused_vault_path =
                                                                     Some(path.clone());
                                                                 if is_dir {
