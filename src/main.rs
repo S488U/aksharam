@@ -140,6 +140,12 @@ fn main() {
         (server, Some(rx))
     };
 
+    let initial_window_state = if no_session {
+        config::SavedWindowState::default()
+    } else {
+        config::AppConfig::load().window_state
+    };
+
     gpui_kit::application()
         .with_assets(ThemeAwareAssets)
         .run(move |cx| {
@@ -154,12 +160,22 @@ fn main() {
             });
             register_keybindings(cx);
 
-            let bounds = WindowBounds::centered(None, size(px(1160.), px(760.)), cx);
+            let (win_w, win_h) = initial_window_state.sanitized_size();
+            let normal_bounds =
+                WindowBounds::centered(None, size(px(win_w), px(win_h)), cx).get_bounds();
+            let bounds = if initial_window_state.maximized {
+                WindowBounds::Maximized(normal_bounds)
+            } else {
+                WindowBounds::Windowed(normal_bounds)
+            };
             let mut titlebar = TitleBar::title_bar_options();
             titlebar.title = Some(brand::APP_NAME.into());
             let options = WindowOptions {
                 window_bounds: Some(bounds),
-                window_min_size: Some(size(px(640.), px(460.))),
+                window_min_size: Some(size(
+                    px(config::SavedWindowState::MIN_WIDTH),
+                    px(config::SavedWindowState::MIN_HEIGHT),
+                )),
                 window_decorations: Some(WindowDecorations::Client),
                 titlebar: Some(titlebar),
                 app_id: Some(brand::APP_ID.to_string()),

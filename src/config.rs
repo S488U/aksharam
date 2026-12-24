@@ -22,6 +22,73 @@ impl Default for AppThemeMode {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+pub struct SavedWindowState {
+    pub maximized: bool,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Default for SavedWindowState {
+    fn default() -> Self {
+        Self {
+            maximized: false,
+            width: Self::DEFAULT_WIDTH,
+            height: Self::DEFAULT_HEIGHT,
+        }
+    }
+}
+
+impl SavedWindowState {
+    pub const MIN_WIDTH: f32 = 640.0;
+    pub const MIN_HEIGHT: f32 = 460.0;
+    pub const DEFAULT_WIDTH: f32 = 1160.0;
+    pub const DEFAULT_HEIGHT: f32 = 760.0;
+
+    /// Returns a clamped `(width, height)` falling back to defaults for non-finite values.
+    pub fn sanitized_size(&self) -> (f32, f32) {
+        let w = if self.width.is_finite() && self.width > 0.0 {
+            self.width.max(Self::MIN_WIDTH)
+        } else {
+            Self::DEFAULT_WIDTH
+        };
+        let h = if self.height.is_finite() && self.height > 0.0 {
+            self.height.max(Self::MIN_HEIGHT)
+        } else {
+            Self::DEFAULT_HEIGHT
+        };
+        (w, h)
+    }
+
+    /// Updates saved window state from observed geometry.
+    /// Preserves the normal (unmaximized) size while maximized or fullscreen.
+    /// Returns `true` if any persisted value changed.
+    pub fn update_from_bounds(
+        &mut self,
+        maximized: bool,
+        fullscreen: bool,
+        width: f32,
+        height: f32,
+    ) -> bool {
+        let mut changed = false;
+        if !fullscreen && self.maximized != maximized {
+            self.maximized = maximized;
+            changed = true;
+        }
+        if !maximized && !fullscreen && width.is_finite() && height.is_finite() {
+            let next_w = width.max(Self::MIN_WIDTH).round();
+            let next_h = height.max(Self::MIN_HEIGHT).round();
+            if (self.width - next_w).abs() >= 1.0 || (self.height - next_h).abs() >= 1.0 {
+                self.width = next_w;
+                self.height = next_h;
+                changed = true;
+            }
+        }
+        changed
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AppConfig {
     pub theme: AppThemeMode,
     /// Active built-in preset id (e.g. "editorial-light", "charcoal-grey", "nord", ...).
@@ -68,6 +135,8 @@ pub struct AppConfig {
     pub font_size: f32,
     /// User-editable keyboard shortcut overrides.
     pub shortcuts: ShortcutConfig,
+    /// Remembered window maximized state and normal (unmaximized) size.
+    pub window_state: SavedWindowState,
 }
 
 impl Default for AppConfig {
@@ -96,6 +165,7 @@ impl Default for AppConfig {
             show_file_extensions: false,
             font_size: 16.0,
             shortcuts: ShortcutConfig::default(),
+            window_state: SavedWindowState::default(),
         }
     }
 }
@@ -293,5 +363,39 @@ mod tests {
         assert_eq!(loaded, cfg);
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn saved_window_state_preserves_normal_size_across_maximize_and_fullscreen() {
+        let mut state = SavedWindowState::default();
+        assert_eq!(state.sanitized_size(), (1160.0, 760.0));
+
+        assert!(state.update_from_bounds(false, false, 1440.4, 900.2));
+        assert!(!state.maximized);
+        assert_eq!(state.sanitized_size(), (1440.0, 900.0));
+
+        // Subpixel jitter does not trigger a write.
+        assert!(!state.update_from_bounds(false, false, 1440.2, 900.1));
+
+        // Maximizing preserves normal restore dimensions.
+        assert!(state.update_from_bounds(true, false, 1920.0, 1080.0));
+        assert!(state.maximized);
+        assert_eq!(state.sanitized_size(), (1440.0, 900.0));
+
+        // Fullscreen does not clobber maximized state or normal size.
+        assert!(!state.update_from_bounds(false, true, 1920.0, 1080.0));
+        assert!(state.maximized);
+        assert_eq!(state.sanitized_size(), (1440.0, 900.0));
+
+        // Non-finite or tiny sizes sanitize safely.
+        let bad = SavedWindowState {
+            maximized: false,
+            width: f32::NAN,
+            height: 100.0,
+        };
+        assert_eq!(
+            bad.sanitized_size(),
+            (SavedWindowState::DEFAULT_WIDTH, SavedWindowState::MIN_HEIGHT)
+        );
     }
 }

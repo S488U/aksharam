@@ -46,13 +46,13 @@ use gpui_kit::{
     Decorations, Edges, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
     KeyDownEvent, MouseButton, MouseUpEvent, ParentElement as _, PathPromptOptions, Pixels, Render,
     ScrollHandle, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled,
-    Subscription, UniformListScrollHandle, WeakEntity, Window, actions, div, img,
+    Subscription, UniformListScrollHandle, WeakEntity, Window, WindowBounds, actions, div, img,
     linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px, relative, uniform_list,
 };
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 actions!(
     aksharam,
@@ -211,6 +211,8 @@ pub struct AksharamApp {
     sidebar_anim_epoch: u64,
     persistence_epoch: u64,
     config_save_epoch: u64,
+    window_state_grace_until: Instant,
+    _window_bounds_sub: Option<Subscription>,
     cached_mono_font: SharedString,
     file_dialog_open: bool,
     status_hint: Option<SharedString>,
@@ -304,6 +306,11 @@ impl AksharamApp {
         } else {
             config.sidebar_open
         };
+        let window_state_grace_until = if !no_session && config.window_state.maximized {
+            Instant::now() + Duration::from_millis(500)
+        } else {
+            Instant::now()
+        };
         let mut app = Self {
             focus_handle: cx.focus_handle(),
             tabs: Vec::new(),
@@ -338,6 +345,8 @@ impl AksharamApp {
             sidebar_anim_epoch: 0,
             persistence_epoch: 0,
             config_save_epoch: 0,
+            window_state_grace_until,
+            _window_bounds_sub: None,
             cached_mono_font,
             file_dialog_open: false,
             status_hint: None,
@@ -409,9 +418,19 @@ impl AksharamApp {
             .detach();
         }
 
+        if app.session_store.is_enabled() {
+            let bounds_sub = cx.observe_window_bounds(window, |this, window, cx| {
+                if this.capture_window_state(window) {
+                    this.schedule_config_save(cx);
+                }
+            });
+            app._window_bounds_sub = Some(bounds_sub);
+        }
+
         let view_weak = cx.entity().downgrade();
-        window.on_window_should_close(cx, move |_window, cx| {
+        window.on_window_should_close(cx, move |window, cx| {
             let _ = view_weak.update(cx, |this, cx| {
+                this.capture_window_state(window);
                 this.flush_on_exit(cx);
             });
             true
@@ -803,6 +822,29 @@ impl AksharamApp {
             tabs: session_tabs,
         };
         let _ = self.session_store.save_manifest(&manifest);
+    }
+
+    fn capture_window_state(&mut self, window: &Window) -> bool {
+        if !self.session_store.is_enabled() {
+            return false;
+        }
+        let wb = window.window_bounds();
+        let (maximized, fullscreen, bounds) = match wb {
+            WindowBounds::Maximized(b) => (true, false, b),
+            WindowBounds::Fullscreen(b) => (false, true, b),
+            WindowBounds::Windowed(b) => (false, false, b),
+        };
+        if maximized {
+            self.window_state_grace_until = Instant::now();
+        } else if Instant::now() < self.window_state_grace_until {
+            // Avoid overwriting `maximized = true` from a transient pre-maximize Wayland configure.
+            return false;
+        }
+        let w: f32 = bounds.size.width.into();
+        let h: f32 = bounds.size.height.into();
+        self.config
+            .window_state
+            .update_from_bounds(maximized, fullscreen, w, h)
     }
 
     fn flush_on_exit(&mut self, cx: &mut Context<Self>) {
@@ -5229,7 +5271,8 @@ impl Render for AksharamApp {
                 this.schedule_config_save(cx);
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &QuitApp, _, cx| {
+            .on_action(cx.listener(|this, _: &QuitApp, window, cx| {
+                this.capture_window_state(window);
                 this.flush_on_exit(cx);
                 cx.quit();
             }))
@@ -5486,6 +5529,7 @@ impl Render for AksharamApp {
                                                     is_max,
                                                     move |window, cx| {
                                                         view_close.update(cx, |this, cx| {
+                                                            this.capture_window_state(window);
                                                             this.flush_on_exit(cx);
                                                         });
                                                         window.remove_window();
