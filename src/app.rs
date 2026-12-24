@@ -11,9 +11,11 @@ use crate::themes::{
     resolve_palette,
 };
 use crate::vault::{
-    VaultEntry, VaultWatcher, display_entry_name, existing_untitled_indices_in_dir, move_entry,
-    rename_entry, resolve_implicit_save_dir, scan_vault_tree, search_vault_entries,
-    unique_target_path, validate_entry_name,
+    SidebarTreeRow, VaultEntry, VaultWatcher, build_sidebar_rows, display_entry_name,
+    existing_untitled_indices_in_dir, expand_dir_sync, insert_entry_sorted, move_entry,
+    rename_entry, rename_stem_selection_len, resolve_implicit_save_dir, resolve_new_file_name,
+    retarget_entries_after_rename, scan_vault_tree, search_vault_entries, unique_target_path,
+    validate_entry_name,
 };
 use crate::window_controls::EdgeWindowControls;
 use gpui_kit::assets::IconName as LucideIcon;
@@ -42,9 +44,9 @@ use gpui_kit::{
     Action, Animation, AnimationExt as _, AnyElement, App, AppContext as _, ClipboardItem, Context,
     Decorations, Edges, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
     KeyDownEvent, MouseButton, MouseUpEvent, ParentElement as _, PathPromptOptions, Pixels, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
-    UniformListScrollHandle, WeakEntity, Window, actions, div, img, linear_color_stop,
-    linear_gradient, prelude::FluentBuilder as _, px, relative, uniform_list,
+    ScrollHandle, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled,
+    Subscription, UniformListScrollHandle, WeakEntity, Window, actions, div, img,
+    linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px, relative, uniform_list,
 };
 use std::collections::HashSet;
 use std::fs;
@@ -167,6 +169,13 @@ impl Render for DraggedVaultEntry {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SidebarInlineEdit {
+    CreateFile { parent_dir: PathBuf },
+    CreateFolder { parent_dir: PathBuf },
+    Rename { path: PathBuf, is_dir: bool },
+}
+
 pub struct AksharamApp {
     focus_handle: FocusHandle,
     tabs: Vec<TabDocument>,
@@ -187,6 +196,11 @@ pub struct AksharamApp {
     _vault_search_sub: Subscription,
     expanded_dirs: HashSet<PathBuf>,
     focused_vault_path: Option<PathBuf>,
+    sidebar_inline_edit: Option<SidebarInlineEdit>,
+    sidebar_inline_input: Option<Entity<InputState>>,
+    sidebar_inline_initial: String,
+    sidebar_inline_focused: bool,
+    _sidebar_inline_sub: Option<Subscription>,
     editing_header_tab: Option<String>,
     header_rename_input: Option<Entity<InputState>>,
     _header_rename_sub: Option<Subscription>,
@@ -295,6 +309,11 @@ impl AksharamApp {
             _vault_search_sub: vault_search_sub,
             expanded_dirs: HashSet::new(),
             focused_vault_path: None,
+            sidebar_inline_edit: None,
+            sidebar_inline_input: None,
+            sidebar_inline_initial: String::new(),
+            sidebar_inline_focused: false,
+            _sidebar_inline_sub: None,
             editing_header_tab: None,
             header_rename_input: None,
             _header_rename_sub: None,
@@ -387,9 +406,12 @@ impl AksharamApp {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.vault_scan_epoch == epoch {
+                    let changed = this.vault_loading || this.vault_entries != entries;
                     this.vault_entries = entries;
                     this.vault_loading = false;
-                    cx.notify();
+                    if changed {
+                        cx.notify();
+                    }
                 }
             });
         })
@@ -1760,6 +1782,7 @@ impl AksharamApp {
                     }
                     this.expanded_dirs.clear();
                     this.focused_vault_path = None;
+                    this.cancel_sidebar_inline_edit();
                     this.refresh_vault_tree(cx);
                     this.schedule_config_save(cx);
                     cx.notify();
@@ -1769,136 +1792,147 @@ impl AksharamApp {
         .detach();
     }
 
-    fn create_untitled_in_dir(
+    fn cancel_sidebar_inline_edit(&mut self) {
+        self.sidebar_inline_edit = None;
+        self.sidebar_inline_input = None;
+        self.sidebar_inline_initial.clear();
+        self.sidebar_inline_focused = false;
+        self._sidebar_inline_sub = None;
+    }
+
+    fn begin_sidebar_inline_edit(
+        &mut self,
+        edit: SidebarInlineEdit,
+        initial_value: String,
+        placeholder: &'static str,
+        select_stem_is_dir: Option<bool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.cancel_header_rename();
+        if !self.config.sidebar_open {
+            self.config.sidebar_open = true;
+            self.sidebar_anim_epoch = self.sidebar_anim_epoch.wrapping_add(1);
+        }
+
+        let scroll_target = match &edit {
+            SidebarInlineEdit::CreateFile { parent_dir }
+            | SidebarInlineEdit::CreateFolder { parent_dir } => {
+                if self.vault_search_open {
+                    self.vault_search_open = false;
+                    self.vault_search_input.update(cx, |s, cx| {
+                        s.set_value("", window, cx);
+                    });
+                    self.vault_search_results.clear();
+                }
+                let is_dir = matches!(edit, SidebarInlineEdit::CreateFolder { .. });
+                let root = self.config.active_vault_dir();
+                if parent_dir != &root {
+                    expand_dir_sync(&mut self.vault_entries, &root, parent_dir, &mut self.expanded_dirs);
+                    if let Some(watcher) = self.vault_watcher.as_mut() {
+                        watcher.sync_dirs(&root, &self.expanded_dirs);
+                    }
+                }
+                let rows = build_sidebar_rows(&self.vault_entries, &root, Some((parent_dir, is_dir)));
+                rows.iter()
+                    .position(|r| matches!(r, SidebarTreeRow::InlineCreate { .. }))
+            }
+            SidebarInlineEdit::Rename { path, .. } => {
+                let entries = if self.vault_search_open
+                    && !self.vault_search_input.read(cx).value().trim().is_empty()
+                {
+                    &self.vault_search_results
+                } else {
+                    &self.vault_entries
+                };
+                entries.iter().position(|e| &e.path == path)
+            }
+        };
+
+        let init_for_input = initial_value.clone();
+        let input = cx.new(|cx| {
+            let mut s = InputState::new(window, cx).placeholder(placeholder);
+            if !init_for_input.is_empty() {
+                s.set_value(&init_for_input, window, cx);
+                if let Some(is_dir) = select_stem_is_dir {
+                    let end = rename_stem_selection_len(&init_for_input, is_dir);
+                    s.set_selected_range(0..end, cx);
+                } else {
+                    s.select_all(window, cx);
+                }
+            }
+            s
+        });
+
+        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| {
+            match ev {
+                InputEvent::Focus => {
+                    this.sidebar_inline_focused = true;
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.commit_sidebar_inline_edit(false, window, cx);
+                }
+                InputEvent::Blur => {
+                    if this.sidebar_inline_focused {
+                        this.commit_sidebar_inline_edit(true, window, cx);
+                    }
+                }
+                _ => {}
+            }
+        });
+
+        self.sidebar_inline_edit = Some(edit);
+        self.sidebar_inline_initial = initial_value;
+        self.sidebar_inline_focused = false;
+        self.sidebar_inline_input = Some(input.clone());
+        self._sidebar_inline_sub = Some(sub);
+
+        if let Some(ix) = scroll_target {
+            self.vault_scroll_handle
+                .scroll_to_item(ix, ScrollStrategy::Nearest);
+        }
+
+        window.defer(cx, move |window, cx| {
+            input.update(cx, |s, cx| s.focus(window, cx));
+        });
+        cx.notify();
+    }
+
+    fn begin_inline_create_file(
         &mut self,
         dir: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Err(err) = fs::create_dir_all(&dir) {
-            window.push_notification(format!("Could not create file: {err}"), cx);
-            return;
-        }
         let untitled_index = self.next_untitled_index_for_dir(&dir);
-        let desired_name = format!("Untitled-{untitled_index}.txt");
-        let target = unique_target_path(&dir, &desired_name);
-        if let Err(err) = atomic_write(&target, b"") {
-            window.push_notification(format!("Could not create file: {err}"), cx);
-            return;
-        }
-        self.expanded_dirs.insert(dir);
-        self.focused_vault_path = Some(target.clone());
-        self.create_new_tab(None, Some(target.clone()), None, None, "", false, window, cx);
-        let file_name = target
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("Untitled");
-        self.status_hint = Some(format!("Created {file_name}").into());
-        self.refresh_vault_tree(cx);
-        self.persist_session_snapshot(cx);
-        cx.notify();
+        let default_name = format!("Untitled-{untitled_index}");
+        self.begin_sidebar_inline_edit(
+            SidebarInlineEdit::CreateFile { parent_dir: dir },
+            default_name,
+            "File name",
+            None,
+            window,
+            cx,
+        );
     }
 
-    fn create_vault_folder_from_input(
+    fn begin_inline_create_folder(
         &mut self,
-        parent_dir: &Path,
-        raw_name: &str,
+        parent_dir: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
-        match validate_entry_name(raw_name) {
-            Ok(clean) => {
-                let target = parent_dir.join(&clean);
-                if let Err(err) = fs::create_dir_all(&target) {
-                    window.push_notification(format!("Failed to create folder: {err}"), cx);
-                    return false;
-                }
-                self.expanded_dirs.insert(parent_dir.to_path_buf());
-                self.expanded_dirs.insert(target.clone());
-                self.focused_vault_path = Some(target);
-                self.refresh_vault_tree(cx);
-                self.status_hint = Some(format!("Created folder {clean}").into());
-                cx.notify();
-                true
-            }
-            Err(err) => {
-                window.push_notification(err.to_string(), cx);
-                false
-            }
-        }
-    }
-
-    fn prompt_new_folder(&mut self, parent_dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Folder name"));
-        let view = cx.entity().clone();
-
-        let sub_input = input.clone();
-        let sub_parent = parent_dir.clone();
-        self._dialog_sub = Some(cx.subscribe_in(
-            &input,
+    ) {
+        self.begin_sidebar_inline_edit(
+            SidebarInlineEdit::CreateFolder { parent_dir },
+            String::new(),
+            "Folder name",
+            None,
             window,
-            move |this, _, ev: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter { .. } = ev {
-                    let raw = sub_input.read(cx).value().to_string();
-                    if this.create_vault_folder_from_input(&sub_parent, &raw, window, cx) {
-                        this._dialog_sub = None;
-                        window.close_dialog(cx);
-                    }
-                }
-            },
-        ));
-
-        let input_focus = input.clone();
-        window.defer(cx, move |window, cx| {
-            input_focus.update(cx, |s, cx| s.focus(window, cx));
-        });
-
-        window.open_dialog(cx, move |dialog, window, cx| {
-            let input_ok = input.clone();
-            let parent_ok = parent_dir.clone();
-            let view_ok = view.clone();
-
-            dialog
-                .title("New Folder")
-                .w(px(380.))
-                .rounded(cx.theme().radius_lg)
-                .overflow_hidden()
-                .entrance(DialogEntrance::Fade)
-                .centered()
-                .child(nice_input_box(&input, false, window, cx))
-                .footer(
-                    DialogFooter::new()
-                        .child(
-                            Button::new("cancel-mkdir")
-                                .ghost()
-                                .cursor_pointer()
-                                .label("Cancel")
-                                .on_click(|_, window, cx| {
-                                    window.close_dialog(cx);
-                                }),
-                        )
-                        .child(
-                            Button::new("confirm-mkdir")
-                                .primary()
-                                .cursor_pointer()
-                                .label("Create")
-                                .on_click(move |_, window, cx| {
-                                    let raw = input_ok.read(cx).value().to_string();
-                                    let created = view_ok.update(cx, |this, cx| {
-                                        this.create_vault_folder_from_input(
-                                            &parent_ok, &raw, window, cx,
-                                        )
-                                    });
-                                    if created {
-                                        window.close_dialog(cx);
-                                    }
-                                }),
-                        ),
-                )
-        });
+            cx,
+        );
     }
 
-    fn prompt_rename_vault_entry(
+    fn begin_inline_rename_vault_entry(
         &mut self,
         target_path: PathBuf,
         is_dir: bool,
@@ -1910,89 +1944,217 @@ impl AksharamApp {
             .and_then(|n| n.to_str())
             .unwrap_or("")
             .to_string();
-        let input = cx.new(|cx| {
-            let mut s = InputState::new(window, cx);
-            s.set_value(&current_name, window, cx);
-            s.select_all(window, cx);
-            s
-        });
-        let view = cx.entity().clone();
-
-        let sub_input = input.clone();
-        let sub_old = target_path.clone();
-        self._dialog_sub = Some(cx.subscribe_in(
-            &input,
+        self.begin_sidebar_inline_edit(
+            SidebarInlineEdit::Rename {
+                path: target_path,
+                is_dir,
+            },
+            current_name,
+            if is_dir { "Folder name" } else { "File name" },
+            Some(is_dir),
             window,
-            move |this, _, ev: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter { .. } = ev {
-                    let raw = sub_input.read(cx).value().to_string();
-                    match rename_entry(&sub_old, &raw) {
-                        Ok(new_path) => {
-                            this._dialog_sub = None;
-                            window.close_dialog(cx);
-                            this.retarget_paths_after_rename(&sub_old, &new_path, is_dir, cx);
-                        }
-                        Err(err) => {
-                            window.push_notification(err.to_string(), cx);
+            cx,
+        );
+    }
+
+    fn commit_sidebar_inline_edit(
+        &mut self,
+        from_blur: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(edit) = self.sidebar_inline_edit.clone() else {
+            return;
+        };
+        let Some(input) = self.sidebar_inline_input.clone() else {
+            self.cancel_sidebar_inline_edit();
+            return;
+        };
+        let raw = input.read(cx).value().to_string();
+        let trimmed = raw.trim();
+        let initial = self.sidebar_inline_initial.clone();
+
+        if trimmed.is_empty() || (from_blur && trimmed == initial) {
+            self.cancel_sidebar_inline_edit();
+            cx.notify();
+            return;
+        }
+
+        let result: Result<(), String> = match &edit {
+            SidebarInlineEdit::CreateFile { parent_dir } => {
+                match resolve_new_file_name(trimmed) {
+                    Ok(clean) => {
+                        let target = parent_dir.join(&clean);
+                        if target.exists() {
+                            Err(format!("\"{clean}\" already exists in this folder"))
+                        } else if let Err(err) = fs::create_dir_all(parent_dir)
+                            .map_err(anyhow::Error::from)
+                            .and_then(|()| atomic_write(&target, b""))
+                        {
+                            Err(format!("Could not create file: {err}"))
+                        } else {
+                            self.expanded_dirs.insert(parent_dir.clone());
+                            self.focused_vault_path = Some(target.clone());
+                            let root = self.config.active_vault_dir();
+                            insert_entry_sorted(
+                                &mut self.vault_entries,
+                                &root,
+                                parent_dir,
+                                target.clone(),
+                                clean.clone(),
+                                false,
+                                false,
+                            );
+                            self.create_new_tab(
+                                None,
+                                Some(target),
+                                None,
+                                None,
+                                "",
+                                false,
+                                window,
+                                cx,
+                            );
+                            self.status_hint = Some(format!("Created {clean}").into());
+                            self.refresh_vault_tree(cx);
+                            self.persist_session_snapshot(cx);
+                            Ok(())
                         }
                     }
+                    Err(err) => Err(err.to_string()),
                 }
-            },
-        ));
+            }
+            SidebarInlineEdit::CreateFolder { parent_dir } => {
+                match validate_entry_name(trimmed) {
+                    Ok(clean) => {
+                        let target = parent_dir.join(&clean);
+                        if target.exists() {
+                            Err(format!("\"{clean}\" already exists in this folder"))
+                        } else if let Err(err) = fs::create_dir_all(&target) {
+                            Err(format!("Failed to create folder: {err}"))
+                        } else {
+                            self.expanded_dirs.insert(parent_dir.clone());
+                            self.expanded_dirs.insert(target.clone());
+                            self.focused_vault_path = Some(target.clone());
+                            let root = self.config.active_vault_dir();
+                            insert_entry_sorted(
+                                &mut self.vault_entries,
+                                &root,
+                                parent_dir,
+                                target,
+                                clean.clone(),
+                                true,
+                                true,
+                            );
+                            self.refresh_vault_tree(cx);
+                            self.status_hint = Some(format!("Created folder {clean}").into());
+                            Ok(())
+                        }
+                    }
+                    Err(err) => Err(err.to_string()),
+                }
+            }
+            SidebarInlineEdit::Rename { path, is_dir } => {
+                if trimmed == initial {
+                    Ok(())
+                } else {
+                    match rename_entry(path, trimmed) {
+                        Ok(new_path) => {
+                            self.retarget_paths_after_rename(path, &new_path, *is_dir, cx);
+                            Ok(())
+                        }
+                        Err(err) => Err(err.to_string()),
+                    }
+                }
+            }
+        };
 
-        let input_focus = input.clone();
-        window.defer(cx, move |window, cx| {
-            input_focus.update(cx, |s, cx| s.focus(window, cx));
-        });
+        match result {
+            Ok(()) => {
+                self.cancel_sidebar_inline_edit();
+                if matches!(edit, SidebarInlineEdit::CreateFile { .. }) {
+                    self.focus_active_editor(window, cx);
+                }
+                cx.notify();
+            }
+            Err(msg) => {
+                window.push_notification(msg, cx);
+                if from_blur {
+                    self.cancel_sidebar_inline_edit();
+                    cx.notify();
+                } else {
+                    window.defer(cx, move |window, cx| {
+                        input.update(cx, |s, cx| s.focus(window, cx));
+                    });
+                }
+            }
+        }
+    }
 
-        window.open_dialog(cx, move |dialog, window, cx| {
-            let input_ok = input.clone();
-            let old_ok = target_path.clone();
-            let view_ok = view.clone();
+    fn render_sidebar_inline_input_row(
+        &self,
+        depth: usize,
+        is_dir: bool,
+        show_chevron_slot: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let Some(input) = self.sidebar_inline_input.clone() else {
+            return div().h(px(32.)).w_full().into_any_element();
+        };
+        let indent = px(8.0 + (depth as f32) * 14.0);
 
-            dialog
-                .title(if is_dir { "Rename Folder" } else { "Rename File" })
-                .w(px(380.))
-                .rounded(cx.theme().radius_lg)
-                .overflow_hidden()
-                .entrance(DialogEntrance::Fade)
-                .centered()
-                .child(nice_input_box(&input, false, window, cx))
-                .footer(
-                    DialogFooter::new()
-                        .child(
-                            Button::new("cancel-rn")
-                                .ghost()
-                                .cursor_pointer()
-                                .label("Cancel")
-                                .on_click(|_, window, cx| {
-                                    window.close_dialog(cx);
-                                }),
-                        )
-                        .child(
-                            Button::new("confirm-rn")
-                                .primary()
-                                .cursor_pointer()
-                                .label("Rename")
-                                .on_click(move |_, window, cx| {
-                                    let raw = input_ok.read(cx).value().to_string();
-                                    match rename_entry(&old_ok, &raw) {
-                                        Ok(new_path) => {
-                                            window.close_dialog(cx);
-                                            view_ok.update(cx, |this, cx| {
-                                                this.retarget_paths_after_rename(
-                                                    &old_ok, &new_path, is_dir, cx,
-                                                );
-                                            });
-                                        }
-                                        Err(err) => {
-                                            window.push_notification(err.to_string(), cx);
-                                        }
-                                    }
-                                }),
-                        ),
-                )
-        });
+        h_flex()
+            .id("sidebar-inline-edit-row")
+            .w_full()
+            .h(px(32.))
+            .pl(indent)
+            .pr_2()
+            .gap_2()
+            .items_center()
+            .rounded_md()
+            .bg(theme.sidebar_accent.opacity(0.55))
+            .on_click(|_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_action(cx.listener(|this, _: &Escape, window, cx| {
+                cx.stop_propagation();
+                this.cancel_sidebar_inline_edit();
+                this.focus_active_editor(window, cx);
+                cx.notify();
+            }))
+            .when(show_chevron_slot && is_dir, |row| {
+                row.child(div().w(px(14.)).flex_shrink_0())
+            })
+            .child(
+                Icon::new(if is_dir {
+                    IconName::Folder
+                } else {
+                    IconName::FileText
+                })
+                .size(px(15.))
+                .text_color(theme.foreground),
+            )
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(24.))
+                    .px_1p5()
+                    .items_center()
+                    .rounded(px(4.))
+                    .bg(theme.background)
+                    .border_1()
+                    .border_color(theme.primary.opacity(0.85))
+                    .child(
+                        Input::new(&input)
+                            .small()
+                            .appearance(false)
+                            .bordered(false)
+                            .focus_bordered(false),
+                    ),
+            )
+            .into_any_element()
     }
 
     fn move_vault_entry(
@@ -2041,8 +2203,22 @@ impl AksharamApp {
                     tab.sync_markdown_mode(cx);
                 }
             }
-            if self.expanded_dirs.remove(old_path) {
-                self.expanded_dirs.insert(new_path.to_path_buf());
+            let updated_expanded: HashSet<PathBuf> = self
+                .expanded_dirs
+                .iter()
+                .map(|p| {
+                    if let Ok(rel) = p.strip_prefix(old_path) {
+                        new_path.join(rel)
+                    } else {
+                        p.clone()
+                    }
+                })
+                .collect();
+            self.expanded_dirs = updated_expanded;
+            if let Some(focused) = &self.focused_vault_path
+                && let Ok(rel) = focused.strip_prefix(old_path)
+            {
+                self.focused_vault_path = Some(new_path.join(rel));
             }
         } else {
             for tab in &mut self.tabs {
@@ -2051,6 +2227,18 @@ impl AksharamApp {
                     tab.sync_markdown_mode(cx);
                 }
             }
+            if self.focused_vault_path.as_deref() == Some(old_path) {
+                self.focused_vault_path = Some(new_path.to_path_buf());
+            }
+        }
+        if old_path.parent() == new_path.parent() {
+            retarget_entries_after_rename(&mut self.vault_entries, old_path, new_path, is_dir);
+            retarget_entries_after_rename(
+                &mut self.vault_search_results,
+                old_path,
+                new_path,
+                is_dir,
+            );
         }
         self.refresh_vault_tree(cx);
         self.persist_session_snapshot(cx);
@@ -2447,7 +2635,7 @@ impl AksharamApp {
                                     .tooltip("New Untitled")
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         let dir = this.current_vault_target_dir();
-                                        this.create_untitled_in_dir(dir, window, cx);
+                                        this.begin_inline_create_file(dir, window, cx);
                                     })),
                             )
                             .child(
@@ -2459,7 +2647,7 @@ impl AksharamApp {
                                     .tooltip("New Folder")
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         let dir = this.current_vault_target_dir();
-                                        this.prompt_new_folder(dir, window, cx);
+                                        this.begin_inline_create_folder(dir, window, cx);
                                     })),
                             )
                             .child(
@@ -2537,10 +2725,20 @@ impl AksharamApp {
             .child({
                 let search_query = self.vault_search_input.read(cx).value().trim().to_string();
                 let search_active = self.vault_search_open && !search_query.is_empty();
+                let inline_create_spec = match &self.sidebar_inline_edit {
+                    Some(SidebarInlineEdit::CreateFile { parent_dir }) if !search_active => {
+                        Some((parent_dir.as_path(), false))
+                    }
+                    Some(SidebarInlineEdit::CreateFolder { parent_dir }) if !search_active => {
+                        Some((parent_dir.as_path(), true))
+                    }
+                    _ => None,
+                };
+                let has_inline_create = inline_create_spec.is_some();
                 let list_len = if search_active {
                     self.vault_search_results.len()
                 } else {
-                    self.vault_entries.len()
+                    self.vault_entries.len() + usize::from(has_inline_create)
                 };
                 let view_menu_bg = view_ctx.clone();
                 let root_menu_bg = vault_root.clone();
@@ -2580,14 +2778,14 @@ impl AksharamApp {
                         menu.item(PopupMenuItem::new("New Untitled").on_click(
                             move |_, window, cx| {
                                 v1.update(cx, |this, cx| {
-                                    this.create_untitled_in_dir(r1.clone(), window, cx);
+                                    this.begin_inline_create_file(r1.clone(), window, cx);
                                 });
                             },
                         ))
-                        .item(PopupMenuItem::new("New Folder...").on_click(
+                        .item(PopupMenuItem::new("New Folder").on_click(
                             move |_, window, cx| {
                                 v2.update(cx, |this, cx| {
-                                    this.prompt_new_folder(r2.clone(), window, cx);
+                                    this.begin_inline_create_folder(r2.clone(), window, cx);
                                 });
                             },
                         ))
@@ -2632,7 +2830,7 @@ impl AksharamApp {
                                         .label("New Untitled")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             let dir = this.config.active_vault_dir();
-                                            this.create_untitled_in_dir(dir, window, cx);
+                                            this.begin_inline_create_file(dir, window, cx);
                                         })),
                                 ),
                         )
@@ -2652,7 +2850,6 @@ impl AksharamApp {
                                         "vault-tree-list",
                                         total_rows,
                                         cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
-                                            let theme = cx.theme();
                                             let entries = if this.vault_search_open
                                                 && !this
                                                     .vault_search_input
@@ -2665,17 +2862,68 @@ impl AksharamApp {
                                             } else {
                                                 &this.vault_entries
                                             };
+                                            let inline_create = match &this.sidebar_inline_edit {
+                                                Some(SidebarInlineEdit::CreateFile { parent_dir })
+                                                    if !search_active =>
+                                                {
+                                                    Some((parent_dir.as_path(), false))
+                                                }
+                                                Some(SidebarInlineEdit::CreateFolder {
+                                                    parent_dir,
+                                                }) if !search_active => {
+                                                    Some((parent_dir.as_path(), true))
+                                                }
+                                                _ => None,
+                                            };
+                                            let rows = build_sidebar_rows(
+                                                entries,
+                                                &vault_root_list,
+                                                inline_create,
+                                            );
                                             let mut items = Vec::with_capacity(range.len());
-                                            for ix in range {
-                                                if ix >= entries.len() {
+                                            for row_ix in range {
+                                                let Some(row) = rows.get(row_ix).copied() else {
                                                     items.push(
                                                         div().h(px(32.)).w_full().into_any_element(),
                                                     );
                                                     continue;
-                                                }
+                                                };
+                                                let ix = match row {
+                                                    SidebarTreeRow::InlineCreate {
+                                                        depth,
+                                                        is_dir,
+                                                    } => {
+                                                        items.push(
+                                                            this.render_sidebar_inline_input_row(
+                                                                depth, is_dir, false, cx,
+                                                            ),
+                                                        );
+                                                        continue;
+                                                    }
+                                                    SidebarTreeRow::Entry(entry_ix) => entry_ix,
+                                                };
                                                 let entry = &entries[ix];
                                                 let path = entry.path.clone();
                                                 let is_dir = entry.is_dir;
+                                                let is_renaming_this = matches!(
+                                                    &this.sidebar_inline_edit,
+                                                    Some(SidebarInlineEdit::Rename { path: p, .. })
+                                                        if p == &path
+                                                );
+                                                if is_renaming_this {
+                                                    let depth = if entry.parent_hint.is_some() {
+                                                        0
+                                                    } else {
+                                                        entry.depth
+                                                    };
+                                                    items.push(
+                                                        this.render_sidebar_inline_input_row(
+                                                            depth, is_dir, true, cx,
+                                                        ),
+                                                    );
+                                                    continue;
+                                                }
+                                                let theme = cx.theme();
                                                 let expanded = entry.expanded;
                                                 let is_search_hit = entry.parent_hint.is_some();
                                                 let indent = if is_search_hit {
@@ -2832,7 +3080,7 @@ impl AksharamApp {
                                                                     )
                                                                     .on_click(move |_, window, cx| {
                                                                         v1.update(cx, |this, cx| {
-                                                                            this.create_untitled_in_dir(
+                                                                            this.begin_inline_create_file(
                                                                                 pm1.clone(),
                                                                                 window,
                                                                                 cx,
@@ -2842,11 +3090,11 @@ impl AksharamApp {
                                                                 )
                                                                 .item(
                                                                     PopupMenuItem::new(
-                                                                        "New Subfolder...",
+                                                                        "New Subfolder",
                                                                     )
                                                                     .on_click(move |_, window, cx| {
                                                                         v2.update(cx, |this, cx| {
-                                                                            this.prompt_new_folder(
+                                                                            this.begin_inline_create_folder(
                                                                                 pm2.clone(),
                                                                                 window,
                                                                                 cx,
@@ -2856,10 +3104,10 @@ impl AksharamApp {
                                                                 )
                                                                 .separator()
                                                                 .item(
-                                                                    PopupMenuItem::new("Rename...")
+                                                                    PopupMenuItem::new("Rename")
                                                                         .on_click(move |_, window, cx| {
                                                                             v3.update(cx, |this, cx| {
-                                                                                this.prompt_rename_vault_entry(
+                                                                                this.begin_inline_rename_vault_entry(
                                                                                     p_self_ren.clone(),
                                                                                     true,
                                                                                     window,
@@ -2899,7 +3147,7 @@ impl AksharamApp {
                                                                     PopupMenuItem::new("New Untitled")
                                                                         .on_click(move |_, window, cx| {
                                                                             v2.update(cx, |this, cx| {
-                                                                                this.create_untitled_in_dir(
+                                                                                this.begin_inline_create_file(
                                                                                     pm1.clone(),
                                                                                     window,
                                                                                     cx,
@@ -2909,11 +3157,11 @@ impl AksharamApp {
                                                                 )
                                                                 .item(
                                                                     PopupMenuItem::new(
-                                                                        "New Folder...",
+                                                                        "New Folder",
                                                                     )
                                                                     .on_click(move |_, window, cx| {
                                                                         v5.update(cx, |this, cx| {
-                                                                            this.prompt_new_folder(
+                                                                            this.begin_inline_create_folder(
                                                                                 pm2.clone(),
                                                                                 window,
                                                                                 cx,
@@ -2923,10 +3171,10 @@ impl AksharamApp {
                                                                 )
                                                                 .separator()
                                                                 .item(
-                                                                    PopupMenuItem::new("Rename...")
+                                                                    PopupMenuItem::new("Rename")
                                                                         .on_click(move |_, window, cx| {
                                                                             v3.update(cx, |this, cx| {
-                                                                                this.prompt_rename_vault_entry(
+                                                                                this.begin_inline_rename_vault_entry(
                                                                                     p_self_ren.clone(),
                                                                                     false,
                                                                                     window,

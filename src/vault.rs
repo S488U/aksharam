@@ -34,8 +34,12 @@ pub fn display_entry_name(name: &str, is_dir: bool, show_extensions: bool) -> St
     name.to_string()
 }
 
-fn should_skip_name(name: &str) -> bool {
-    name.starts_with('.') || matches!(name, "node_modules" | "target" | "__pycache__")
+fn should_skip_entry(name: &str, is_dir: bool) -> bool {
+    if is_dir {
+        return name.starts_with('.')
+            || matches!(name, "node_modules" | "target" | "__pycache__");
+    }
+    matches!(name, ".DS_Store" | "Thumbs.db") || (name.starts_with('.') && name.contains(".tmp."))
 }
 
 fn entry_kind(entry: &fs::DirEntry, path: &Path) -> (bool, bool) {
@@ -77,10 +81,10 @@ fn scan_dir_recursive(
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if should_skip_name(name) {
+        let (is_dir, is_file) = entry_kind(&entry, &path);
+        if should_skip_entry(name, is_dir) {
             continue;
         }
-        let (is_dir, is_file) = entry_kind(&entry, &path);
         if is_dir {
             dirs.push((name.to_string(), path));
         } else if is_file && is_likely_text_file(&path) {
@@ -149,11 +153,11 @@ pub fn search_vault_entries(root: &Path, query: &str, max_results: usize) -> Vec
             let Some(name_str) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            if should_skip_name(name_str) {
-                continue;
-            }
             let name = name_str.to_string();
             let (is_dir, is_file) = entry_kind(&entry, &path);
+            if should_skip_entry(name_str, is_dir) {
+                continue;
+            }
             let rel_parent = path
                 .parent()
                 .and_then(|p| p.strip_prefix(root).ok())
@@ -278,33 +282,133 @@ impl VaultWatcher {
 pub fn is_likely_text_file(path: &Path) -> bool {
     match path.extension().and_then(|e| e.to_str()) {
         None => true,
-        Some(ext) => matches!(
+        Some(ext) => !matches!(
             ext.to_ascii_lowercase().as_str(),
-            "txt"
-                | "md"
-                | "markdown"
-                | "note"
-                | "notes"
-                | "log"
-                | "json"
-                | "yaml"
-                | "yml"
-                | "toml"
-                | "ini"
-                | "conf"
-                | "cfg"
-                | "csv"
-                | "tsv"
-                | "rs"
-                | "py"
-                | "js"
-                | "ts"
-                | "html"
-                | "css"
-                | "sh"
-                | "sql"
-                | "xml"
+            // Images
+            "png"
+                | "jpg"
+                | "jpeg"
+                | "gif"
+                | "webp"
+                | "bmp"
+                | "ico"
+                | "tiff"
+                | "tif"
+                | "avif"
+                | "heic"
+                | "heif"
+                | "psd"
+                // Audio / Video
+                | "mp3"
+                | "wav"
+                | "flac"
+                | "ogg"
+                | "opus"
+                | "m4a"
+                | "aac"
+                | "mp4"
+                | "mkv"
+                | "webm"
+                | "avi"
+                | "mov"
+                | "wmv"
+                // Archives / Disk images
+                | "zip"
+                | "tar"
+                | "gz"
+                | "bz2"
+                | "xz"
+                | "zst"
+                | "7z"
+                | "rar"
+                | "iso"
+                | "dmg"
+                // Binaries / Build outputs
+                | "exe"
+                | "dll"
+                | "so"
+                | "dylib"
+                | "a"
+                | "o"
+                | "obj"
+                | "bin"
+                | "class"
+                | "pyc"
+                | "wasm"
+                | "rlib"
+                | "rmeta"
+                | "deb"
+                | "rpm"
+                | "pkg"
+                | "appimage"
+                // Documents / Fonts / Databases
+                | "pdf"
+                | "doc"
+                | "docx"
+                | "xls"
+                | "xlsx"
+                | "ppt"
+                | "pptx"
+                | "ttf"
+                | "otf"
+                | "woff"
+                | "woff2"
+                | "sqlite"
+                | "sqlite3"
+                | "db"
         ),
+    }
+}
+
+/// Synchronously expands `target_dir` (and any collapsed ancestors inside `vault_root`)
+/// inside `entries` so the folder opens in a single frame with no pop-in or jump.
+pub fn expand_dir_sync(
+    entries: &mut Vec<VaultEntry>,
+    vault_root: &Path,
+    target_dir: &Path,
+    expanded_dirs: &mut HashSet<PathBuf>,
+) {
+    if !target_dir.starts_with(vault_root) || target_dir == vault_root {
+        return;
+    }
+    let mut chain = Vec::new();
+    let mut cur = target_dir;
+    while cur != vault_root {
+        chain.push(cur.to_path_buf());
+        match cur.parent() {
+            Some(p) => cur = p,
+            None => return,
+        }
+    }
+    chain.reverse();
+
+    for dir in chain {
+        expanded_dirs.insert(dir.clone());
+        let Some(pos) = entries.iter().position(|e| e.is_dir && e.path == dir) else {
+            continue;
+        };
+        if entries[pos].expanded {
+            continue;
+        }
+        let child_depth = entries[pos].depth + 1;
+        entries[pos].expanded = true;
+        if child_depth >= MAX_SCAN_DEPTH || entries.len() >= MAX_VAULT_ENTRIES {
+            continue;
+        }
+        let mut children = Vec::new();
+        scan_dir_recursive(&dir, child_depth, expanded_dirs, &mut children);
+        entries.splice((pos + 1)..(pos + 1), children);
+    }
+}
+
+/// Resolves a newly created file's on-disk name, defaulting to `.txt`
+/// when no explicit extension is provided (preserving dotfiles like `.gitignore`).
+pub fn resolve_new_file_name(raw_name: &str) -> Result<String> {
+    let clean = validate_entry_name(raw_name)?;
+    if Path::new(&clean).extension().is_some_and(|e| !e.is_empty()) || clean.starts_with('.') {
+        Ok(clean)
+    } else {
+        Ok(format!("{clean}.txt"))
     }
 }
 
@@ -341,6 +445,224 @@ pub fn existing_untitled_indices_in_dir(dir: &Path) -> HashSet<usize> {
         }
     }
     used
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SidebarTreeRow {
+    Entry(usize),
+    InlineCreate { depth: usize, is_dir: bool },
+}
+
+/// Returns the UTF-8 byte length of the filename stem to pre-select when renaming.
+/// Folders, dotfiles, and extensionless files select the full name.
+pub fn rename_stem_selection_len(name: &str, is_dir: bool) -> usize {
+    if is_dir || name.starts_with('.') {
+        return name.len();
+    }
+    let path = Path::new(name);
+    if path.extension().is_some()
+        && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+        && !stem.is_empty()
+    {
+        return stem.len();
+    }
+    name.len()
+}
+
+/// Builds the ordered visible sidebar rows, inserting an inline create row
+/// inside `parent_dir` (root or expanded subfolder) matching VS Code ordering.
+pub fn build_sidebar_rows(
+    entries: &[VaultEntry],
+    vault_root: &Path,
+    inline_create: Option<(&Path, bool)>,
+) -> Vec<SidebarTreeRow> {
+    let mut rows: Vec<SidebarTreeRow> = (0..entries.len()).map(SidebarTreeRow::Entry).collect();
+    let Some((parent_dir, is_dir)) = inline_create else {
+        return rows;
+    };
+
+    if parent_dir == vault_root {
+        let insert_at = if is_dir {
+            0
+        } else {
+            entries
+                .iter()
+                .position(|e| e.depth == 0 && !e.is_dir)
+                .unwrap_or(entries.len())
+        };
+        rows.insert(insert_at, SidebarTreeRow::InlineCreate { depth: 0, is_dir });
+        return rows;
+    }
+
+    if let Some(parent_ix) = entries.iter().position(|e| e.is_dir && e.path == parent_dir) {
+        let parent_depth = entries[parent_ix].depth;
+        let child_depth = parent_depth + 1;
+        let insert_at = if is_dir {
+            parent_ix + 1
+        } else {
+            let mut ix = parent_ix + 1;
+            while ix < entries.len() && entries[ix].depth > parent_depth {
+                if entries[ix].depth == child_depth && !entries[ix].is_dir {
+                    break;
+                }
+                ix += 1;
+            }
+            ix
+        };
+        rows.insert(
+            insert_at,
+            SidebarTreeRow::InlineCreate {
+                depth: child_depth,
+                is_dir,
+            },
+        );
+    }
+
+    rows
+}
+
+/// Inserts a newly created entry into a depth-annotated `scan_vault_tree` list
+/// in its exact sorted position (dirs first, case-insensitive) without waiting
+/// for a background rescan.
+pub fn insert_entry_sorted(
+    entries: &mut Vec<VaultEntry>,
+    vault_root: &Path,
+    parent_dir: &Path,
+    path: PathBuf,
+    name: String,
+    is_dir: bool,
+    expanded: bool,
+) {
+    if should_skip_entry(&name, is_dir) || (!is_dir && !is_likely_text_file(&path)) {
+        return;
+    }
+    if entries.iter().any(|e| e.path == path) {
+        return;
+    }
+    let key = name.to_lowercase();
+
+    let (target_depth, start_ix, end_ix) = if parent_dir == vault_root {
+        (0usize, 0usize, entries.len())
+    } else if let Some(parent_ix) = entries.iter().position(|e| e.is_dir && e.path == parent_dir) {
+        let parent_depth = entries[parent_ix].depth;
+        entries[parent_ix].expanded = true;
+        let mut end = parent_ix + 1;
+        while end < entries.len() && entries[end].depth > parent_depth {
+            end += 1;
+        }
+        (parent_depth + 1, parent_ix + 1, end)
+    } else {
+        return;
+    };
+
+    let mut insert_at = end_ix;
+    let mut ix = start_ix;
+    while ix < end_ix {
+        let e = &entries[ix];
+        if e.depth == target_depth {
+            let e_key = e.name.to_lowercase();
+            let comes_before = match (is_dir, e.is_dir) {
+                (true, false) => true,
+                (false, true) => false,
+                _ => key < e_key,
+            };
+            if comes_before {
+                insert_at = ix;
+                break;
+            }
+        }
+        ix += 1;
+    }
+
+    entries.insert(
+        insert_at,
+        VaultEntry {
+            path,
+            name,
+            is_dir,
+            depth: target_depth,
+            expanded,
+            parent_hint: None,
+        },
+    );
+}
+
+/// Synchronously updates `entries` after renaming a file or folder (including
+/// descendants and re-sorting its subtree among siblings in tree order).
+pub fn retarget_entries_after_rename(
+    entries: &mut Vec<VaultEntry>,
+    old_path: &Path,
+    new_path: &Path,
+    is_dir: bool,
+) {
+    let Some(new_name) = new_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::to_string)
+    else {
+        return;
+    };
+    let Some(target_ix) = entries.iter().position(|e| e.path == old_path) else {
+        return;
+    };
+
+    let is_flat_search = entries[target_ix].parent_hint.is_some();
+    if is_flat_search {
+        entries[target_ix].path = new_path.to_path_buf();
+        entries[target_ix].name = new_name;
+        return;
+    }
+
+    let target_depth = entries[target_ix].depth;
+    let mut end_ix = target_ix + 1;
+    if is_dir {
+        while end_ix < entries.len() && entries[end_ix].depth > target_depth {
+            end_ix += 1;
+        }
+    }
+
+    let mut subtree: Vec<VaultEntry> = entries.drain(target_ix..end_ix).collect();
+    subtree[0].path = new_path.to_path_buf();
+    subtree[0].name = new_name.clone();
+    if is_dir {
+        for child in subtree.iter_mut().skip(1) {
+            if let Ok(rel) = child.path.strip_prefix(old_path) {
+                child.path = new_path.join(rel);
+            }
+        }
+    }
+
+    // Find sibling range around `target_ix`.
+    let mut range_start = target_ix;
+    while range_start > 0 && entries[range_start - 1].depth >= target_depth {
+        range_start -= 1;
+    }
+    let mut range_end = target_ix;
+    while range_end < entries.len() && entries[range_end].depth >= target_depth {
+        range_end += 1;
+    }
+
+    let key = new_name.to_lowercase();
+    let mut insert_at = range_end;
+    let mut ix = range_start;
+    while ix < range_end {
+        let e = &entries[ix];
+        if e.depth == target_depth {
+            let e_key = e.name.to_lowercase();
+            let comes_before = match (is_dir, e.is_dir) {
+                (true, false) => true,
+                (false, true) => false,
+                _ => key < e_key,
+            };
+            if comes_before {
+                insert_at = ix;
+                break;
+            }
+        }
+        ix += 1;
+    }
+
+    entries.splice(insert_at..insert_at, subtree);
 }
 
 /// Resolves the target directory for an implicit Untitled tab from the
@@ -500,21 +822,23 @@ mod tests {
         let root = temp_dir("tree");
         let sub = root.join("Projects");
         fs::create_dir_all(&sub).unwrap();
+        fs::create_dir_all(root.join(".git")).unwrap();
         fs::write(sub.join("roadmap.md"), "plan").unwrap();
         fs::write(root.join("alpha.txt"), "a").unwrap();
-        fs::write(root.join(".hidden.txt"), "skip").unwrap();
+        fs::write(root.join(".env"), "KEY=1").unwrap();
+        fs::write(root.join("file.env"), "KEY=2").unwrap();
+        fs::write(root.join(".note.txt.tmp.123"), "tmp").unwrap();
+        fs::write(root.join("photo.png"), "bin").unwrap();
 
         let collapsed = HashSet::new();
         let entries = scan_vault_tree(&root, &collapsed);
-        assert_eq!(entries.len(), 2);
-        assert!(entries[0].is_dir);
-        assert_eq!(entries[0].name, "Projects");
-        assert_eq!(entries[1].name, "alpha.txt");
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["Projects", ".env", "alpha.txt", "file.env"]);
 
         let mut expanded = HashSet::new();
         expanded.insert(sub.clone());
         let entries_open = scan_vault_tree(&root, &expanded);
-        assert_eq!(entries_open.len(), 3);
+        assert_eq!(entries_open.len(), 5);
         assert_eq!(entries_open[1].name, "roadmap.md");
         assert_eq!(entries_open[1].depth, 1);
 
@@ -652,6 +976,205 @@ mod tests {
         assert!(used.contains(&1));
         assert!(used.contains(&3));
         assert_eq!(used.len(), 2);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rename_stem_selection_len_preserves_extensions_and_utf8_boundaries() {
+        assert_eq!(rename_stem_selection_len("Untitled-1.txt", false), 10);
+        assert_eq!(rename_stem_selection_len("notes.md", false), 5);
+        assert_eq!(rename_stem_selection_len("my.backup.txt", false), 9);
+        assert_eq!(rename_stem_selection_len(".gitignore", false), 10);
+        assert_eq!(rename_stem_selection_len("Makefile", false), 8);
+        assert_eq!(rename_stem_selection_len("my.folder", true), 9);
+        let uni = "മലയാളം.txt";
+        assert_eq!(rename_stem_selection_len(uni, false), "മലയാളം".len());
+    }
+
+    #[test]
+    fn build_sidebar_rows_places_inline_create_like_vscode() {
+        let root = PathBuf::from("/vault");
+        let dir_a = root.join("alpha");
+        let sub_a = dir_a.join("sub");
+        let file_a1 = dir_a.join("a1.txt");
+        let file_r1 = root.join("root.txt");
+        let entries = vec![
+            VaultEntry {
+                path: dir_a.clone(),
+                name: "alpha".into(),
+                is_dir: true,
+                depth: 0,
+                expanded: true,
+                parent_hint: None,
+            },
+            VaultEntry {
+                path: sub_a.clone(),
+                name: "sub".into(),
+                is_dir: true,
+                depth: 1,
+                expanded: false,
+                parent_hint: None,
+            },
+            VaultEntry {
+                path: file_a1,
+                name: "a1.txt".into(),
+                is_dir: false,
+                depth: 1,
+                expanded: false,
+                parent_hint: None,
+            },
+            VaultEntry {
+                path: file_r1,
+                name: "root.txt".into(),
+                is_dir: false,
+                depth: 0,
+                expanded: false,
+                parent_hint: None,
+            },
+        ];
+
+        // Root folder creation -> top of root
+        assert_eq!(
+            build_sidebar_rows(&entries, &root, Some((&root, true)))[0],
+            SidebarTreeRow::InlineCreate {
+                depth: 0,
+                is_dir: true
+            }
+        );
+        // Root file creation -> before root.txt (index 3)
+        assert_eq!(
+            build_sidebar_rows(&entries, &root, Some((&root, false)))[3],
+            SidebarTreeRow::InlineCreate {
+                depth: 0,
+                is_dir: false
+            }
+        );
+        // Subfolder folder creation -> right under alpha (index 1)
+        assert_eq!(
+            build_sidebar_rows(&entries, &root, Some((&dir_a, true)))[1],
+            SidebarTreeRow::InlineCreate {
+                depth: 1,
+                is_dir: true
+            }
+        );
+        // Subfolder file creation -> after sub dir, before a1.txt (index 2)
+        assert_eq!(
+            build_sidebar_rows(&entries, &root, Some((&dir_a, false)))[2],
+            SidebarTreeRow::InlineCreate {
+                depth: 1,
+                is_dir: false
+            }
+        );
+        // Empty vault root create -> single row at depth 0
+        assert_eq!(
+            build_sidebar_rows(&[], &root, Some((&root, false))),
+            vec![SidebarTreeRow::InlineCreate {
+                depth: 0,
+                is_dir: false
+            }]
+        );
+        // Non-visible subfolder -> waits without misplacing at root
+        assert_eq!(
+            build_sidebar_rows(&entries, &root, Some((&root.join("hidden"), false))).len(),
+            entries.len()
+        );
+    }
+
+    #[test]
+    fn insert_and_retarget_entries_keep_sorted_tree_order() {
+        let root = PathBuf::from("/vault");
+        let beta = root.join("beta");
+        let beta_a = beta.join("a.txt");
+        let alpha_file = root.join("alpha.txt");
+        let mut entries = vec![
+            VaultEntry {
+                path: beta.clone(),
+                name: "beta".into(),
+                is_dir: true,
+                depth: 0,
+                expanded: true,
+                parent_hint: None,
+            },
+            VaultEntry {
+                path: beta_a.clone(),
+                name: "a.txt".into(),
+                is_dir: false,
+                depth: 1,
+                expanded: false,
+                parent_hint: None,
+            },
+            VaultEntry {
+                path: alpha_file.clone(),
+                name: "alpha.txt".into(),
+                is_dir: false,
+                depth: 0,
+                expanded: false,
+                parent_hint: None,
+            },
+        ];
+
+        // Insert folder `alpha` before `beta`
+        let alpha_dir = root.join("alpha");
+        insert_entry_sorted(&mut entries, &root, &root, alpha_dir.clone(), "alpha".into(), true, true);
+        assert_eq!(entries[0].path, alpha_dir);
+        assert_eq!(entries[1].path, beta);
+
+        // Insert `b.txt` inside `beta` after `a.txt`
+        let beta_b = beta.join("b.txt");
+        insert_entry_sorted(&mut entries, &root, &beta, beta_b.clone(), "b.txt".into(), false, false);
+        assert_eq!(entries[2].path, beta_a);
+        assert_eq!(entries[3].path, beta_b);
+
+        // Rename folder `alpha` -> `zeta` (moves after `beta` subtree, before root files)
+        let zeta_dir = root.join("zeta");
+        retarget_entries_after_rename(&mut entries, &alpha_dir, &zeta_dir, true);
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["beta", "a.txt", "b.txt", "zeta", "alpha.txt"]);
+
+        // Rename folder `beta` -> `gamma` (descendant paths updated in place)
+        let gamma_dir = root.join("gamma");
+        retarget_entries_after_rename(&mut entries, &beta, &gamma_dir, true);
+        assert_eq!(entries[0].path, gamma_dir);
+        assert_eq!(entries[1].path, gamma_dir.join("a.txt"));
+        assert_eq!(entries[2].path, gamma_dir.join("b.txt"));
+    }
+
+    #[test]
+    fn resolve_new_file_name_defaults_to_txt_and_preserves_explicit_extensions() {
+        assert_eq!(resolve_new_file_name("Untitled-1").unwrap(), "Untitled-1.txt");
+        assert_eq!(resolve_new_file_name("notes").unwrap(), "notes.txt");
+        assert_eq!(resolve_new_file_name("notes.md").unwrap(), "notes.md");
+        assert_eq!(resolve_new_file_name("notes.txt").unwrap(), "notes.txt");
+        assert_eq!(resolve_new_file_name("config.json").unwrap(), "config.json");
+        assert_eq!(resolve_new_file_name(".gitignore").unwrap(), ".gitignore");
+        assert!(resolve_new_file_name("").is_err());
+        assert!(resolve_new_file_name("bad/name").is_err());
+    }
+
+    #[test]
+    fn expand_dir_sync_opens_collapsed_folder_with_children_in_place() {
+        let root = temp_dir("expand_sync");
+        let sub = root.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(sub.join("inside.txt"), "").unwrap();
+        fs::write(root.join("root.txt"), "").unwrap();
+
+        let mut expanded = HashSet::new();
+        let mut entries = scan_vault_tree(&root, &expanded);
+        assert_eq!(entries.len(), 2);
+        assert!(!entries[0].expanded);
+
+        expand_dir_sync(&mut entries, &root, &sub, &mut expanded);
+        assert!(expanded.contains(&sub));
+        assert!(entries[0].expanded);
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["sub", "inside.txt", "root.txt"]);
+        assert_eq!(entries[1].depth, 1);
+
+        // Calling again when already expanded is a no-op (no duplicate children).
+        expand_dir_sync(&mut entries, &root, &sub, &mut expanded);
+        assert_eq!(entries.len(), 3);
 
         let _ = fs::remove_dir_all(&root);
     }
