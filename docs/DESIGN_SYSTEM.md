@@ -58,6 +58,11 @@ Implemented in [src/themes.rs](../src/themes.rs) and applied via `Theme::change(
 - **Bottom-Right Floating Pill**: Anchored at the bottom-right corner of the editor pane (`rounded_tl(8 px)`, hairline top/left border) showing word count, char count, `Ln X, Col Y`, and auto-save status icon.
 - **Optional File Path Pill**: Disabled by default (`show_status_bar_path = false`); toggleable in **Settings → Saving & Status**.
 
+### First-Run Welcome Screen (Full-Window)
+- Shown once on first launch when no `config.json` (or legacy `NotePad/config.json`) exists yet; skipped in `--no-session` and `--about` launches.
+- Full-window calm canvas (minimal titlebar with Light/Dark theme toggle + window controls only; sidebar, tab bar, and editor stay hidden and `Documents` is not scanned until setup completes). Can only be exited through its explicit action buttons (**Create Vault**, **Open Vault**, or **Skip (use Documents)**).
+- Uses a centered `468 px` layout with the `56 px` app icon header and two clear stacked option cards: **Create a new vault** (folder name input defaulting to `Aksharam`, live path preview, `Change...` parent picker, and primary **Create Vault**) and **Open an existing folder** (native folder picker showing the chosen path before confirming with **Open Vault**), plus **Skip (use Documents)** at the bottom.
+
 ### Two-Column Settings Modal (`880 × 580 px`)
 - Centered modal `Dialog` with `DialogEntrance::Fade`, `.p_0()`, `.content(...)` zero-gap layout, top-right `×` close button, and no redundant bottom footer button.
 - **Left Rail (`216 px`)**: `Appearance`, `Themes & Accent`, `Vault & Files`, `Saving & Status`, `Shortcuts`, and `About` pinned at the bottom.

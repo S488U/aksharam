@@ -272,6 +272,16 @@ impl AppConfig {
         .map(|proj| proj.config_dir().join("config.json"))
     }
 
+    pub fn is_first_run() -> bool {
+        let current = Self::config_file_path();
+        let legacy = Self::legacy_config_file_path();
+        Self::is_first_run_in(&current, legacy.as_deref())
+    }
+
+    pub fn is_first_run_in(current: &Path, legacy: Option<&Path>) -> bool {
+        !current.exists() && !legacy.is_some_and(Path::exists)
+    }
+
     pub fn load() -> Self {
         let path = Self::config_file_path();
         if path.exists() {
@@ -397,5 +407,24 @@ mod tests {
             bad.sanitized_size(),
             (SavedWindowState::DEFAULT_WIDTH, SavedWindowState::MIN_HEIGHT)
         );
+    }
+
+    #[test]
+    fn is_first_run_in_checks_current_and_legacy_config_paths() {
+        let root = temp_dir("first_run");
+        let current = root.join("config.json");
+        let legacy = root.join("legacy.json");
+
+        assert!(AppConfig::is_first_run_in(&current, Some(&legacy)));
+        assert!(AppConfig::is_first_run_in(&current, None));
+
+        fs::write(&legacy, "{}").unwrap();
+        assert!(!AppConfig::is_first_run_in(&current, Some(&legacy)));
+
+        fs::remove_file(&legacy).unwrap();
+        fs::write(&current, "{}").unwrap();
+        assert!(!AppConfig::is_first_run_in(&current, Some(&legacy)));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

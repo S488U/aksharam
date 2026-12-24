@@ -208,6 +208,11 @@ pub struct AksharamApp {
     header_rename_input: Option<Entity<InputState>>,
     _header_rename_sub: Option<Subscription>,
     _dialog_sub: Option<Subscription>,
+    first_run_pending: bool,
+    first_run_input: Entity<InputState>,
+    first_run_vault_base: Option<PathBuf>,
+    first_run_existing_dir: Option<PathBuf>,
+    _first_run_sub: Option<Subscription>,
     sidebar_anim_epoch: u64,
     persistence_epoch: u64,
     config_save_epoch: u64,
@@ -237,6 +242,7 @@ impl AksharamApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let first_run_pending = !no_session && !open_about && AppConfig::is_first_run();
         let config = AppConfig::load();
         let cached_mono_font = cx.theme().mono_font_family.clone();
         apply_config_theme(&config, Some(cached_mono_font.clone()), window, cx);
@@ -293,6 +299,32 @@ impl AksharamApp {
                 }
             });
 
+        let first_run_input = cx.new(|cx| {
+            let mut s = InputState::new(window, cx).placeholder("Aksharam");
+            if first_run_pending {
+                s.set_value(brand::APP_NAME, window, cx);
+                s.select_all(window, cx);
+            }
+            s
+        });
+        let first_run_sub = if first_run_pending {
+            Some(cx.subscribe_in(
+                &first_run_input,
+                window,
+                |this, _, ev: &InputEvent, window, cx| match ev {
+                    InputEvent::Change => {
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. } => {
+                        this.confirm_first_run_create(window, cx);
+                    }
+                    _ => {}
+                },
+            ))
+        } else {
+            None
+        };
+
         let (watch_tx, watch_rx) = async_channel::bounded(1);
         let vault_watcher = VaultWatcher::new(watch_tx).ok();
 
@@ -342,6 +374,11 @@ impl AksharamApp {
             header_rename_input: None,
             _header_rename_sub: None,
             _dialog_sub: None,
+            first_run_pending,
+            first_run_input,
+            first_run_vault_base: None,
+            first_run_existing_dir: None,
+            _first_run_sub: first_run_sub,
             sidebar_anim_epoch: 0,
             persistence_epoch: 0,
             config_save_epoch: 0,
@@ -370,11 +407,18 @@ impl AksharamApp {
 
         if app.tabs.is_empty() {
             app.create_implicit_untitled_tab(window, cx);
-        } else {
+        } else if !first_run_pending {
             app.focus_active_editor(window, cx);
         }
 
-        app.refresh_vault_tree(cx);
+        if !first_run_pending {
+            app.refresh_vault_tree(cx);
+        } else {
+            let input_focus = app.first_run_input.clone();
+            window.defer(cx, move |window, cx| {
+                input_focus.update(cx, |s, cx| s.focus(window, cx));
+            });
+        }
 
         cx.spawn(async move |this: WeakEntity<Self>, cx| {
             while watch_rx.recv().await.is_ok() {
@@ -677,6 +721,9 @@ impl AksharamApp {
     }
 
     fn schedule_config_save(&mut self, cx: &mut Context<Self>) {
+        if self.first_run_pending {
+            return;
+        }
         self.config_save_epoch = self.config_save_epoch.wrapping_add(1);
         let epoch = self.config_save_epoch;
         let snapshot = self.config.clone();
@@ -849,7 +896,9 @@ impl AksharamApp {
 
     fn flush_on_exit(&mut self, cx: &mut Context<Self>) {
         self.run_auto_save_and_session_flush(cx);
-        let _ = self.config.save();
+        if !self.first_run_pending {
+            let _ = self.config.save();
+        }
         self._ipc_server = None;
     }
 
@@ -1860,20 +1909,489 @@ impl AksharamApp {
                     && let Some(dir) = dirs.pop()
                     && dir.is_dir()
                 {
-                    this.config.vault_dir = Some(dir.clone());
-                    if this.config.default_save_dir.is_none() {
-                        this.config.default_save_dir = Some(dir);
-                    }
-                    this.expanded_dirs.clear();
-                    this.focused_vault_path = None;
-                    this.cancel_sidebar_inline_edit();
-                    this.refresh_vault_tree(cx);
-                    this.schedule_config_save(cx);
+                    this.apply_vault_dir(dir, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn pick_first_run_parent_dir(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_dialog_open {
+            return;
+        }
+        self.file_dialog_open = true;
+
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose Parent Folder for New Vault".into()),
+        });
+
+        cx.spawn_in(window, async move |this: WeakEntity<Self>, cx| {
+            let result = rx.await;
+            let _ = this.update(cx, |this, cx| {
+                this.file_dialog_open = false;
+                if let Ok(Ok(Some(mut dirs))) = result
+                    && let Some(dir) = dirs.pop()
+                    && dir.is_dir()
+                {
+                    this.first_run_vault_base = Some(dir);
                     cx.notify();
                 }
             });
         })
         .detach();
+    }
+
+    fn pick_first_run_existing_dir(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_dialog_open {
+            return;
+        }
+        self.file_dialog_open = true;
+
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Open Existing Vault Folder".into()),
+        });
+
+        cx.spawn_in(window, async move |this: WeakEntity<Self>, cx| {
+            let result = rx.await;
+            let _ = this.update(cx, |this, cx| {
+                this.file_dialog_open = false;
+                if let Ok(Ok(Some(mut dirs))) = result
+                    && let Some(dir) = dirs.pop()
+                    && dir.is_dir()
+                {
+                    this.first_run_existing_dir = Some(dir);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn apply_vault_dir(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+        self.config.vault_dir = Some(dir.clone());
+        if self.config.default_save_dir.is_none() {
+            self.config.default_save_dir = Some(dir);
+        }
+        self.expanded_dirs.clear();
+        self.focused_vault_path = None;
+        self.cancel_sidebar_inline_edit();
+        self.refresh_vault_tree(cx);
+        let _ = self.config.save();
+        cx.notify();
+    }
+
+    fn complete_first_run_setup(
+        &mut self,
+        dir: PathBuf,
+        status: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.first_run_pending = false;
+        self.first_run_vault_base = None;
+        self.first_run_existing_dir = None;
+        self._first_run_sub = None;
+        self.apply_vault_dir(dir, cx);
+        self.status_hint = Some(status.into());
+        self.focus_active_editor(window, cx);
+        cx.notify();
+    }
+
+    fn confirm_first_run_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw_name = self.first_run_input.read(cx).value().to_string();
+        let base_dir = self
+            .first_run_vault_base
+            .clone()
+            .unwrap_or_else(AppConfig::system_fallback_dir);
+        match validate_entry_name(&raw_name) {
+            Ok(clean) => {
+                let target = base_dir.join(&clean);
+                let existed = target.exists();
+                if let Err(err) = fs::create_dir_all(&target) {
+                    window.push_notification(format!("Could not create vault folder: {err}"), cx);
+                    return;
+                }
+                let status = if existed {
+                    format!("Using vault {clean}")
+                } else {
+                    format!("Created vault {clean}")
+                };
+                self.complete_first_run_setup(target, status, window, cx);
+            }
+            Err(err) => {
+                window.push_notification(err.to_string(), cx);
+            }
+        }
+    }
+
+    fn render_minimal_titlebar(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let radii = window_corner_radii(window, cx);
+        let view = cx.entity().clone();
+        TitleBar::new()
+            .h(px(46.))
+            .window_controls(false)
+            .rounded_tl(radii.top_left)
+            .rounded_tr(radii.top_right)
+            .child(
+                h_flex()
+                    .w_full()
+                    .h_full()
+                    .items_center()
+                    .child(
+                        div()
+                            .id("minimal-tb-spacer")
+                            .flex_1()
+                            .h_full()
+                            .on_click(|ev, window, _| {
+                                if ev.click_count() == 2 {
+                                    window.zoom_window();
+                                }
+                            }),
+                    )
+                    .child(
+                        h_flex()
+                            .id("minimal-tb-right")
+                            .h_full()
+                            .gap_1()
+                            .items_center()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
+                            .on_click(|_, _, cx| {
+                                cx.stop_propagation();
+                            })
+                            .child(
+                                Button::new("minimal-tb-theme")
+                                    .ghost()
+                                    .small()
+                                    .cursor_pointer()
+                                    .icon(
+                                        Icon::new(match self.config.theme {
+                                            AppThemeMode::Dark => IconName::Sun,
+                                            AppThemeMode::Light => IconName::Moon,
+                                        })
+                                        .size(px(16.)),
+                                    )
+                                    .tooltip("Toggle Dark / Light Theme")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_theme(window, cx);
+                                    })),
+                            )
+                            .when(
+                                matches!(
+                                    window.window_decorations(),
+                                    Decorations::Client { .. }
+                                ),
+                                |this| {
+                                    let wc = window.window_controls();
+                                    let is_max = window.is_maximized();
+                                    let view_close = view.clone();
+                                    this.child(EdgeWindowControls::new(
+                                        wc.minimize,
+                                        wc.maximize,
+                                        is_max,
+                                        move |window, cx| {
+                                            view_close.update(cx, |this, cx| {
+                                                this.capture_window_state(window);
+                                                this.flush_on_exit(cx);
+                                            });
+                                            window.remove_window();
+                                        },
+                                    ))
+                                },
+                            )
+                            .when(
+                                !matches!(
+                                    window.window_decorations(),
+                                    Decorations::Client { .. }
+                                ),
+                                |this| this.pr_2(),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_welcome_screen(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let radii = window_corner_radii(window, cx);
+        let theme = cx.theme().clone();
+        let docs_dir = AppConfig::system_fallback_dir();
+        let base_dir = self
+            .first_run_vault_base
+            .clone()
+            .unwrap_or_else(|| docs_dir.clone());
+        let entered = self.first_run_input.read(cx).value().trim().to_string();
+        let create_preview = if entered.is_empty() {
+            base_dir.display().to_string()
+        } else {
+            base_dir.join(&entered).display().to_string()
+        };
+        let docs_label = docs_dir.display().to_string();
+        let existing_dir = self.first_run_existing_dir.clone();
+
+        v_flex()
+            .size_full()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .rounded_tl(radii.top_left)
+            .rounded_tr(radii.top_right)
+            .rounded_bl(radii.bottom_left)
+            .rounded_br(radii.bottom_right)
+            .overflow_hidden()
+            .child(self.render_minimal_titlebar(window, cx))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .items_center()
+                    .justify_center()
+                    .px_6()
+                    .pb_10()
+                    .child(
+                        v_flex()
+                            .w(px(468.))
+                            .max_w_full()
+                            .gap_5()
+                            // Brand Header
+                            .child(
+                                v_flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(img("icons/aksharam.png").size(px(56.)))
+                                    .child(
+                                        Label::new(format!("Welcome to {}", brand::APP_NAME))
+                                            .text_xl()
+                                            .font_semibold()
+                                            .text_color(theme.foreground),
+                                    )
+                                    .child(
+                                        Label::new("Choose where to keep your files and folders.")
+                                            .text_sm()
+                                            .text_color(theme.muted_foreground),
+                                    ),
+                            )
+                            // Option 1: Create a new vault
+                            .child(
+                                v_flex()
+                                    .p_4()
+                                    .gap_3()
+                                    .rounded(theme.radius_lg)
+                                    .bg(theme.secondary.opacity(0.45))
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .child(
+                                        h_flex()
+                                            .gap_2()
+                                            .items_center()
+                                            .child(
+                                                Icon::from(LucideIcon::FolderPlus)
+                                                    .size(px(16.))
+                                                    .text_color(theme.foreground),
+                                            )
+                                            .child(
+                                                Label::new("Create a new vault")
+                                                    .text_sm()
+                                                    .font_semibold()
+                                                    .text_color(theme.foreground),
+                                            ),
+                                    )
+                                    .child(nice_input_box(&self.first_run_input, false, window, cx))
+                                    .child(
+                                        h_flex()
+                                            .gap_2()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                Label::new(format!("Location: {create_preview}"))
+                                                    .text_xs()
+                                                    .text_color(theme.muted_foreground)
+                                                    .truncate(),
+                                            )
+                                            .child(
+                                                Button::new("welcome-change-parent")
+                                                    .ghost()
+                                                    .xsmall()
+                                                    .cursor_pointer()
+                                                    .label("Change...")
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        this.pick_first_run_parent_dir(window, cx);
+                                                    })),
+                                            ),
+                                    )
+                                    .child(
+                                        h_flex().justify_end().child(
+                                            Button::new("welcome-create-vault")
+                                                .primary()
+                                                .small()
+                                                .cursor_pointer()
+                                                .label("Create Vault")
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.confirm_first_run_create(window, cx);
+                                                })),
+                                        ),
+                                    ),
+                            )
+                            // Option 2: Open an existing folder
+                            .child(
+                                v_flex()
+                                    .p_4()
+                                    .gap_3()
+                                    .rounded(theme.radius_lg)
+                                    .bg(theme.secondary.opacity(0.45))
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .child(
+                                        h_flex()
+                                            .gap_2()
+                                            .items_center()
+                                            .child(
+                                                Icon::new(IconName::FolderOpen)
+                                                    .size(px(16.))
+                                                    .text_color(theme.foreground),
+                                            )
+                                            .child(
+                                                Label::new("Open an existing folder")
+                                                    .text_sm()
+                                                    .font_semibold()
+                                                    .text_color(theme.foreground),
+                                            ),
+                                    )
+                                    .when_none(&existing_dir, |card| {
+                                        card.child(
+                                            h_flex()
+                                                .gap_3()
+                                                .items_center()
+                                                .justify_between()
+                                                .child(
+                                                    Label::new(
+                                                        "Use a folder you already have on disk.",
+                                                    )
+                                                    .text_xs()
+                                                    .text_color(theme.muted_foreground),
+                                                )
+                                                .child(
+                                                    Button::new("welcome-open-choose")
+                                                        .secondary()
+                                                        .small()
+                                                        .cursor_pointer()
+                                                        .label("Choose Folder...")
+                                                        .on_click(cx.listener(
+                                                            |this, _, window, cx| {
+                                                                this.pick_first_run_existing_dir(
+                                                                    window, cx,
+                                                                );
+                                                            },
+                                                        )),
+                                                ),
+                                        )
+                                    })
+                                    .when_some(existing_dir.clone(), |card, chosen| {
+                                        let chosen_label = chosen.display().to_string();
+                                        card.child(
+                                            div()
+                                                .w_full()
+                                                .px_3()
+                                                .py_2()
+                                                .rounded(theme.radius)
+                                                .bg(theme.background)
+                                                .border_1()
+                                                .border_color(theme.border)
+                                                .child(
+                                                    Label::new(chosen_label)
+                                                        .text_xs()
+                                                        .text_color(theme.foreground)
+                                                        .truncate(),
+                                                ),
+                                        )
+                                        .child(
+                                            h_flex()
+                                                .gap_2()
+                                                .justify_end()
+                                                .child(
+                                                    Button::new("welcome-open-rechoose")
+                                                        .secondary()
+                                                        .small()
+                                                        .cursor_pointer()
+                                                        .label("Change...")
+                                                        .on_click(cx.listener(
+                                                            |this, _, window, cx| {
+                                                                this.pick_first_run_existing_dir(
+                                                                    window, cx,
+                                                                );
+                                                            },
+                                                        )),
+                                                )
+                                                .child(
+                                                    Button::new("welcome-open-confirm")
+                                                        .primary()
+                                                        .small()
+                                                        .cursor_pointer()
+                                                        .label("Open Vault")
+                                                        .on_click(cx.listener(
+                                                            move |this, _, window, cx| {
+                                                                let label = chosen
+                                                                    .file_name()
+                                                                    .and_then(|n| n.to_str())
+                                                                    .unwrap_or("folder")
+                                                                    .to_string();
+                                                                this.complete_first_run_setup(
+                                                                    chosen.clone(),
+                                                                    format!("Using vault {label}"),
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        )),
+                                                ),
+                                        )
+                                    }),
+                            )
+                            // Quiet skip action
+                            .child(
+                                v_flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        Button::new("welcome-skip")
+                                            .ghost()
+                                            .small()
+                                            .cursor_pointer()
+                                            .label("Skip (use Documents)")
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                let fallback = AppConfig::system_fallback_dir();
+                                                this.complete_first_run_setup(
+                                                    fallback,
+                                                    "Using Documents as vault".to_string(),
+                                                    window,
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                    .child(
+                                        Label::new(docs_label)
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground.opacity(0.8)),
+                                    ),
+                            ),
+                    ),
+            )
+            .into_any_element()
     }
 
     fn cancel_sidebar_inline_edit(&mut self) {
@@ -5101,6 +5619,9 @@ impl Focusable for AksharamApp {
 
 impl Render for AksharamApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.first_run_pending {
+            return self.render_welcome_screen(window, cx);
+        }
         let radii = window_corner_radii(window, cx);
         let sidebar_open = self.sidebar_open;
         let sidebar_el = if sidebar_open || (self.config.animations_enabled && self.sidebar_anim_epoch > 0)
@@ -5859,5 +6380,6 @@ impl Render for AksharamApp {
                             ),
                     ),
             )
+            .into_any_element()
     }
 }
