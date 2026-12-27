@@ -131,6 +131,8 @@ pub struct AppConfig {
     pub show_status_bar_path: bool,
     /// Show file extensions (e.g. .md, .txt) in the Vault sidebar (off by default).
     pub show_file_extensions: bool,
+    /// Show the unsaved/dirty status dot in tabs (on by default).
+    pub show_tab_save_indicator: bool,
     /// Editor font size in pixels.
     pub font_size: f32,
     /// User-editable keyboard shortcut overrides.
@@ -163,6 +165,7 @@ impl Default for AppConfig {
             animations_enabled: true,
             show_status_bar_path: false,
             show_file_extensions: false,
+            show_tab_save_indicator: true,
             font_size: 16.0,
             shortcuts: ShortcutConfig::default(),
             window_state: SavedWindowState::default(),
@@ -362,6 +365,7 @@ mod tests {
         let cfg = AppConfig {
             theme: AppThemeMode::Light,
             auto_save: false,
+            show_tab_save_indicator: false,
             animations_enabled: false,
             font_size: 16.5,
             ..Default::default()
@@ -371,6 +375,10 @@ mod tests {
 
         let loaded = AppConfig::load_from(&cfg_path);
         assert_eq!(loaded, cfg);
+
+        // Older configs missing show_tab_save_indicator default to true.
+        let legacy_cfg: AppConfig = serde_json::from_str("{}").unwrap();
+        assert!(legacy_cfg.show_tab_save_indicator);
 
         let _ = fs::remove_dir_all(&root);
     }

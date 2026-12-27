@@ -4314,6 +4314,7 @@ impl Render for SettingsView {
         let view_autosave = view.clone();
         let view_restore = view.clone();
         let view_path_toggle = view.clone();
+        let view_tab_indicator = view.clone();
         let view_d1 = view.clone();
         let view_d2 = view.clone();
         let view_d3 = view.clone();
@@ -5053,13 +5054,29 @@ impl Render for SettingsView {
                     "Show File Path in Editor",
                     "Display full file path and save hints at the bottom-left",
                     &theme,
-                    false,
+                    true,
                     Switch::new("setting-status-path")
                         .cursor_pointer()
                         .checked(cfg.show_status_bar_path)
                         .on_change(move |checked, _, cx| {
                             view_path_toggle.update(cx, |this, cx| {
                                 this.config.show_status_bar_path = *checked;
+                                this.schedule_config_save(cx);
+                                cx.notify();
+                            });
+                        }),
+                ))
+                .child(setting_row(
+                    "Show Tab Save Indicator",
+                    "Display the unsaved status dot inside tabs",
+                    &theme,
+                    false,
+                    Switch::new("setting-tab-save-indicator")
+                        .cursor_pointer()
+                        .checked(cfg.show_tab_save_indicator)
+                        .on_change(move |checked, _, cx| {
+                            view_tab_indicator.update(cx, |this, cx| {
+                                this.config.show_tab_save_indicator = *checked;
                                 this.schedule_config_save(cx);
                                 cx.notify();
                             });
@@ -6215,14 +6232,18 @@ impl Render for AksharamApp {
                                                             this.request_close_tab(ix, window, cx);
                                                         }),
                                                     )
-                                                    .when(is_dirty, |t| {
-                                                        t.prefix(
-                                                            div()
-                                                                .size(px(7.))
-                                                                .rounded_full()
-                                                                .bg(theme.primary),
-                                                        )
-                                                    })
+                                                    .when(
+                                                        self.config.show_tab_save_indicator
+                                                            && is_dirty,
+                                                        |t| {
+                                                            t.prefix(
+                                                                div()
+                                                                    .size(px(7.))
+                                                                    .rounded_full()
+                                                                    .bg(theme.primary),
+                                                            )
+                                                        },
+                                                    )
                                                     .suffix(
                                                         div()
                                                             .on_mouse_down(

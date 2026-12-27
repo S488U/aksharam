@@ -50,7 +50,7 @@ Implemented in [src/themes.rs](../src/themes.rs) and applied via `Theme::change(
 - Scrollable area includes `pb_16` bottom clearance beneath a `28 px` vertical gradient fade (`transparent -> theme.sidebar`) above the pinned `Settings` row.
 
 ### Tab Bar (`TabVariant::Folder`)
-- Seamless Chrome-style folder tabs (`tab_active == background`) with `.menu(false)` (no overflow down-arrow), **drag-and-drop tab reordering** (`DraggedTab`), **Middle-Click** to close, inline `×` close button, **Right-Click → Rename** (for both focused and unfocused tabs), dirty dot, and double-click on empty tab-strip space to maximize/restore.
+- Seamless Chrome-style folder tabs (`tab_active == background`) with `.menu(false)` (no overflow down-arrow), **drag-and-drop tab reordering** (`DraggedTab`), **Middle-Click** to close, inline `×` close button, **Right-Click → Rename** (for both focused and unfocused tabs), optional dirty dot (`show_tab_save_indicator = true`, toggleable in **Settings → Saving & Status**), and double-click on empty tab-strip space to maximize/restore.
 
 ### Editor Canvas, Scrollbars & Floating Find/Replace
 - Full-bleed edge-to-edge `BaseEditor` (`0 px` outer wrapper padding) so vertical and horizontal scrollbars sit flush against the pane edges, paired with generous internal `editor_paddings` (`32 px` horizontal, `20 px` top, `40 px` bottom when **Editor Margins** is enabled — ON by default and toggleable in Settings) and snappy `gpui_base::Theme` scrollbar fade (`650 ms` idle + `220 ms` exit).
