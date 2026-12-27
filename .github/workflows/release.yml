@@ -171,15 +171,48 @@ jobs:
       - name: Build release binary
         run: cargo build --release --locked
 
-      - name: Stage versioned .exe
+      - name: Verify embedded PE metadata
+        shell: pwsh
+        run: |
+          $versionLine = Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1
+          $version = $versionLine.Matches.Groups[1].Value
+          $info = (Get-Item "target\release\aksharam.exe").VersionInfo
+          Write-Host "ProductName=$($info.ProductName) FileVersion=$($info.FileVersion) Description=$($info.FileDescription)"
+          if ($info.ProductName -ne "Aksharam") { throw "Unexpected ProductName: $($info.ProductName)" }
+          if ($info.FileVersion -ne $version) { throw "Expected FileVersion $version, got $($info.FileVersion)" }
+
+      - name: Stage portable .exe and build Inno Setup installer
         shell: pwsh
         run: |
           $versionLine = Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1
           $version = $versionLine.Matches.Groups[1].Value
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item "target\release\aksharam.exe" "dist\Aksharam-$version-windows-x86_64.exe"
+          Copy-Item "target\release\aksharam.exe" "dist\Aksharam-$version-portable-windows-x86_64.exe"
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc "/DAppVersion=$version" "/DExeSource=..\..\target\release\aksharam.exe" "/DOutputDir=..\..\dist" "packaging\windows\aksharam.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup build failed" }
 
-      - name: Upload Windows binary
+      - name: Smoke test silent install and uninstall
+        shell: pwsh
+        run: |
+          $versionLine = Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1
+          $version = $versionLine.Matches.Groups[1].Value
+          $installer = "dist\Aksharam-$version-setup-windows-x86_64.exe"
+          $installDir = Join-Path $env:RUNNER_TEMP "aksharam-smoke"
+          Start-Process -FilePath $installer -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=`"$installDir`"" -Wait
+          $exe = Join-Path $installDir "aksharam.exe"
+          $unins = Join-Path $installDir "unins000.exe"
+          if (-not (Test-Path $exe)) { throw "Installed executable missing at $exe" }
+          if (-not (Test-Path $unins)) { throw "Uninstaller missing at $unins" }
+          Start-Process -FilePath $unins -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait
+          Start-Sleep -Seconds 2
+          if (Test-Path $exe) { throw "Executable was not removed by uninstaller: $exe" }
+          Write-Host "Silent install/uninstall smoke test passed"
+
+      - name: Upload Windows packages
         uses: actions/upload-artifact@v7
         with:
           name: windows-packages
