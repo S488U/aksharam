@@ -98,6 +98,7 @@ where
     parsed
 }
 
+#[cfg(any(target_os = "windows", test))]
 fn encode_utf16_nul(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(std::iter::once(0)).collect()
 }
