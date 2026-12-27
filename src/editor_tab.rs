@@ -36,6 +36,7 @@ pub struct TabDocument {
     pub last_disk_save_revision: u64,
     pub persisted_draft_hash: Option<u64>,
     pub stats: TextStats,
+    pub last_bottom_fade_alpha: f32,
     pub _subscription: Subscription,
     pub _observe_subscription: Subscription,
 }
@@ -99,6 +100,15 @@ impl TabDocument {
         let pos = self.editor.read(cx).cursor_position();
         self.stats.cursor_line = pos.line as usize + 1;
         self.stats.cursor_col = pos.character as usize + 1;
+    }
+
+    pub fn bottom_fade_alpha(&self, cx: &App) -> f32 {
+        let state = self.editor.read(cx);
+        crate::edge_scrollbar::editor_bottom_fade_alpha(
+            state.content_height_f64(),
+            f64::from(f32::from(state.input_bounds().size.height)),
+            state.scroll_y_f64(),
+        )
     }
 
     pub fn text_string(&self, cx: &App) -> String {

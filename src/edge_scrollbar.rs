@@ -22,6 +22,20 @@ const MIN_THUMB_LEN: Pixels = px(36.);
 /// scrollbar hitboxes and thumbnails never overlap the resize border zone.
 const RESIZE_BORDER_GUARD: Pixels = px(4.5);
 
+/// Height of the subtle transparent-to-background bottom overflow fade in the editor canvas.
+pub const EDITOR_BOTTOM_FADE_HEIGHT: f32 = 32.0;
+
+/// Computes the opacity (`0.0..=1.0`) for the editor bottom scroll-overflow fade.
+/// Returns `0.0` when content fits within the viewport or is scrolled to the bottom.
+pub fn editor_bottom_fade_alpha(content_height: f64, viewport_height: f64, scroll_y: f64) -> f32 {
+    let max_scroll = content_height - viewport_height;
+    if !max_scroll.is_finite() || !scroll_y.is_finite() || max_scroll <= 1.0 {
+        return 0.0;
+    }
+    let remaining_below = (max_scroll + scroll_y).max(0.0);
+    (remaining_below / f64::from(EDITOR_BOTTOM_FADE_HEIGHT)).clamp(0.0, 1.0) as f32
+}
+
 #[derive(Clone, Copy, Debug)]
 struct EdgeDragInner {
     hovered_axis: Option<Axis>,
@@ -965,5 +979,26 @@ mod tests {
             compute_scroll_from_pointer(px(300.), px(20.), px(20.), px(200.), px(1000.)),
             px(-1000.)
         );
+    }
+
+    #[test]
+    fn editor_bottom_fade_alpha_reflects_remaining_overflow() {
+        // Content fits in viewport -> hidden.
+        assert_eq!(editor_bottom_fade_alpha(400.0, 500.0, 0.0), 0.0);
+        assert_eq!(editor_bottom_fade_alpha(500.5, 500.0, 0.0), 0.0);
+
+        // Overflowing at top -> full opacity.
+        assert_eq!(editor_bottom_fade_alpha(800.0, 500.0, 0.0), 1.0);
+
+        // Halfway through the final fade band -> proportional opacity.
+        let alpha = editor_bottom_fade_alpha(800.0, 500.0, -284.0);
+        assert!((alpha - 0.5).abs() < 1e-4, "expected ~0.5, got {alpha}");
+
+        // At bottom or overscrolled past bottom -> hidden.
+        assert_eq!(editor_bottom_fade_alpha(800.0, 500.0, -300.0), 0.0);
+        assert_eq!(editor_bottom_fade_alpha(800.0, 500.0, -320.0), 0.0);
+
+        // Non-finite inputs fail closed to hidden.
+        assert_eq!(editor_bottom_fade_alpha(f64::NAN, 500.0, 0.0), 0.0);
     }
 }

@@ -1,6 +1,6 @@
 use crate::brand;
 use crate::config::{AppConfig, AppThemeMode};
-use crate::edge_scrollbar::EdgeScrollbar;
+use crate::edge_scrollbar::{EDITOR_BOTTOM_FADE_HEIGHT, EdgeScrollbar};
 use crate::editor_tab::{TabDocument, lowest_unused_untitled_index};
 use crate::fs_util::atomic_write;
 use crate::ipc::{IpcMessage, IpcServer};
@@ -676,7 +676,12 @@ impl AksharamApp {
                 if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id) {
                     let prev = (tab.stats.cursor_line, tab.stats.cursor_col);
                     tab.refresh_cursor(cx);
-                    if (tab.stats.cursor_line, tab.stats.cursor_col) != prev {
+                    let next_fade = tab.bottom_fade_alpha(cx);
+                    let fade_changed = (next_fade - tab.last_bottom_fade_alpha).abs() > 0.005;
+                    if fade_changed {
+                        tab.last_bottom_fade_alpha = next_fade;
+                    }
+                    if (tab.stats.cursor_line, tab.stats.cursor_col) != prev || fade_changed {
                         cx.notify();
                     }
                 }
@@ -695,6 +700,7 @@ impl AksharamApp {
             last_disk_save_revision: 0,
             persisted_draft_hash: None,
             stats: Default::default(),
+            last_bottom_fade_alpha: 0.0,
             _subscription: subscription,
             _observe_subscription: observe_subscription,
         };
@@ -5720,6 +5726,7 @@ impl Render for AksharamApp {
             .map(|t| t.display_label(self.config.show_file_extensions))
             .unwrap_or_else(|| brand::APP_NAME.to_string());
         let active_dirty = active_tab.is_some_and(|t| t.dirty);
+        let bottom_fade_alpha = active_tab.map_or(0.0, |t| t.bottom_fade_alpha(cx));
         let is_editing_header = active_tab
             .is_some_and(|t| self.editing_header_tab.as_deref() == Some(t.id.as_str()));
         let active_path_label = active_tab
@@ -6330,6 +6337,33 @@ impl Render for AksharamApp {
                                             )
                                         },
                                     )
+                                    .when(bottom_fade_alpha > 0.0, |this| {
+                                        this.child(
+                                            div()
+                                                .absolute()
+                                                .bottom_0()
+                                                .left_0()
+                                                .right_0()
+                                                .h(px(EDITOR_BOTTOM_FADE_HEIGHT))
+                                                .rounded_br(radii.bottom_right)
+                                                .when(!sidebar_open, |d| {
+                                                    d.rounded_bl(radii.bottom_left)
+                                                })
+                                                .bg(linear_gradient(
+                                                    180.,
+                                                    linear_color_stop(
+                                                        theme.background.opacity(0.0),
+                                                        0.0,
+                                                    ),
+                                                    linear_color_stop(
+                                                        theme
+                                                            .background
+                                                            .opacity(bottom_fade_alpha),
+                                                        1.0,
+                                                    ),
+                                                )),
+                                        )
+                                    })
                                     .when_some(find_bar_el, |this, bar| this.child(bar))
                                     .when(self.config.show_status_bar_path, |this| {
                                         this.child(

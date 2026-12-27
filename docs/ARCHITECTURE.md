@@ -13,7 +13,7 @@
 - [src/session.rs](../src/session.rs): Low-wear session manifest and per-tab draft storage (`$XDG_DATA_HOME/Aksharam/session.json` + `drafts/<id>.txt` with automatic legacy migration), plus `SessionStore::disabled()` for isolated `--no-session` windows (collapsed sidebar, never reads or modifies persisted session or `sidebar_open`).
 - [src/editor_tab.rs](../src/editor_tab.rs): Per-tab document state (`TabDocument`) wrapping GPUI `EditorState`, `pending_save_dir` deferred target folder, `lowest_unused_untitled_index` / `occupied_untitled_index` gap-reclaiming `Untitled-N` numbering, `display_label` extension-aware tab/header formatting, dirty revision tracking, custom scratch titles, and live stats.
 - [src/markdown.rs](../src/markdown.rs): Lightweight live syntax styling and link detection for `.md` files.
-- [src/edge_scrollbar.rs](../src/edge_scrollbar.rs) & [src/window_controls.rs](../src/window_controls.rs): Edge-hugging scrollbar and Fitts-law window control geometry helpers.
+- [src/edge_scrollbar.rs](../src/edge_scrollbar.rs) & [src/window_controls.rs](../src/window_controls.rs): Edge-hugging scrollbar, overflow-aware editor bottom fade helper (`editor_bottom_fade_alpha`), and Fitts-law window control geometry helpers.
 - [src/stats.rs](../src/stats.rs): Zero-allocation `Rope` word, character, line, and cursor coordinate computation.
 - [src/fs_util.rs](../src/fs_util.rs): Atomic temp-file + `fs::rename` writes and FNV-1a content hashing to avoid redundant SSD writes.
 
