@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod app;
 mod brand;
 mod config;
@@ -96,6 +98,26 @@ where
     parsed
 }
 
+fn encode_utf16_nul(value: &str) -> Vec<u16> {
+    value.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(target_os = "windows")]
+fn set_windows_app_user_model_id(app_id: &str) {
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn SetCurrentProcessExplicitAppUserModelID(app_id: *const u16) -> i32;
+    }
+    let wide = encode_utf16_nul(app_id);
+    // SAFETY: `wide` is NUL-terminated UTF-16 and lives for the duration of the call.
+    unsafe {
+        let _ = SetCurrentProcessExplicitAppUserModelID(wide.as_ptr());
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn set_windows_app_user_model_id(_app_id: &str) {}
+
 fn main() {
     let cli = parse_cli_args(std::env::args().skip(1));
     if cli.show_version {
@@ -119,6 +141,8 @@ fn main() {
         );
         return;
     }
+
+    set_windows_app_user_model_id(brand::APP_ID);
 
     let cwd = std::env::current_dir().ok();
     let cli_paths = ipc::resolve_cli_paths(&cli.paths, cwd.as_deref());
@@ -200,6 +224,16 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn encode_utf16_nul_terminates_app_id() {
+        let encoded = encode_utf16_nul(brand::APP_ID);
+        assert_eq!(encoded.last(), Some(&0));
+        assert_eq!(
+            String::from_utf16(&encoded[..encoded.len() - 1]).unwrap(),
+            brand::APP_ID
+        );
+    }
 
     #[test]
     fn parse_cli_args_handles_no_session_and_double_dash() {
