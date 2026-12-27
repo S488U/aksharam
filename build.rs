@@ -6,7 +6,6 @@ use std::process::Command;
 fn main() {
     println!("cargo:rerun-if-changed=Cargo.toml");
     println!("cargo:rerun-if-changed=packaging/windows/aksharam.rc");
-    println!("cargo:rerun-if-changed=packaging/windows/aksharam.manifest");
     println!("cargo:rerun-if-changed=assets/icons/aksharam.ico");
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
@@ -15,7 +14,6 @@ fn main() {
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR missing"));
     let ico_clean = normalize_rc_path(Path::new("assets/icons/aksharam.ico"));
-    let manifest_clean = normalize_rc_path(Path::new("packaging/windows/aksharam.manifest"));
 
     let pkg_version = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".to_string());
     let pkg_major = env::var("CARGO_PKG_VERSION_MAJOR").unwrap_or_else(|_| "0".to_string());
@@ -24,9 +22,10 @@ fn main() {
     let pkg_desc = env::var("CARGO_PKG_DESCRIPTION")
         .unwrap_or_else(|_| "Aksharam Text Editor".to_string());
 
+    // Note: gpui already embeds a Windows RT_MANIFEST resource (type 24, name 1),
+    // so only embed ICON and VERSIONINFO here to avoid CVTRES CVT1100 conflicts.
     let rc_content = format!(
         r#"1 ICON "{ico_clean}"
-1 24 "{manifest_clean}"
 
 1 VERSIONINFO
 FILEVERSION {pkg_major},{pkg_minor},{pkg_patch},0
