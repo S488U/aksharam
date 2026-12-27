@@ -55,9 +55,12 @@ Get the latest prebuilt release from [GitHub Releases](https://github.com/S488U/
 | **Arch Linux** | `aksharam-<version>-1-x86_64.pkg.tar.zst` | `sudo pacman -U aksharam-*.pkg.tar.zst` |
 | **Debian / Ubuntu** | `aksharam_<version>_amd64.deb` | `sudo apt install ./aksharam_*_amd64.deb` |
 | **Linux (AppImage)** | `Aksharam-<version>-x86_64.AppImage` | `chmod +x Aksharam-*.AppImage && ./Aksharam-*.AppImage` |
-| **Windows (x86_64)** | `Aksharam-<version>-windows-x86_64.exe` | Run directly |
+| **Windows (Installer)** | `Aksharam-<version>-setup-windows-x86_64.exe` | Run installer (per-user, Start Menu shortcut, optional Explorer menu & `.txt`/`.md` associations) |
+| **Windows (Portable)** | `Aksharam-<version>-portable-windows-x86_64.exe` | Run directly without installing |
 
 Linux release packages are built on Ubuntu 22.04 (`GLIBC 2.35`), so they work on Ubuntu 22.04+, Debian 12+, Arch Linux, and newer distributions.
+
+> **Windows SmartScreen note:** Release builds are currently unsigned, so Windows may show *"Windows protected your PC"* on first run. Click **More info → Run anyway** if you downloaded the file from the official GitHub Releases page.
 
 ## Build from source
 
