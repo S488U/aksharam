@@ -6,6 +6,7 @@ use crate::fs_util::atomic_write;
 use crate::ipc::{IpcMessage, IpcServer};
 use crate::markdown::{MarkdownStyleResolver, markdown_highlighter_factory, url_at_position};
 use crate::session::{SessionManifest, SessionStore, SessionTab};
+use crate::setting_slider::SettingSlider;
 use crate::shortcuts::{ShortcutAction, apply_keybindings, validate_keystroke_string};
 use crate::themes::{
     ACCENT_SWATCHES, CustomTheme, THEME_PRESETS, apply_resolved_theme, hex_color, parse_hex_rgb,
@@ -35,6 +36,7 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::native_menu::NativeMenu;
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::slider::{SliderEvent, SliderState, SliderValue};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{
@@ -3076,6 +3078,20 @@ impl AksharamApp {
         cx.notify();
     }
 
+    fn set_editor_horizontal_padding(&mut self, value: f32, persist: bool, cx: &mut Context<Self>) {
+        let next = AppConfig::clamp_editor_horizontal_padding(value);
+        let changed = (next - self.config.editor_horizontal_padding).abs() >= 0.5;
+        if changed {
+            self.config.editor_horizontal_padding = next;
+        }
+        if persist {
+            self.schedule_config_save(cx);
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
     fn pick_default_save_dir(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.file_dialog_open {
             return;
@@ -4013,6 +4029,7 @@ struct SettingsView {
     app: Entity<AksharamApp>,
     section: SettingsSection,
     section_anim_epoch: u64,
+    padding_slider: Entity<SliderState>,
     accent_input: Entity<InputState>,
     // Custom Theme Builder inputs
     ct_name: Entity<InputState>,
@@ -4039,6 +4056,13 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let padding_slider = cx.new(|_| {
+            SliderState::new()
+                .min(AppConfig::MIN_EDITOR_HORIZONTAL_PADDING)
+                .max(AppConfig::MAX_EDITOR_HORIZONTAL_PADDING)
+                .step(2.0)
+                .default_value(cfg.clamped_editor_horizontal_padding())
+        });
         let accent_input = cx.new(|cx| {
             let mut s = InputState::new(window, cx).placeholder("#2563EB");
             if let Some(hex) = &cfg.custom_accent {
@@ -4090,6 +4114,24 @@ impl SettingsView {
 
         let _observe = cx.observe(&app, |_, _, cx| cx.notify());
         let mut swatch_subs = Vec::new();
+        {
+            let app_slider = app.clone();
+            swatch_subs.push(cx.subscribe(&padding_slider, move |_, _, ev: &SliderEvent, cx| {
+                match ev {
+                    SliderEvent::Change(SliderValue::Single(value)) => {
+                        app_slider.update(cx, |this, cx| {
+                            this.set_editor_horizontal_padding(*value, false, cx);
+                        });
+                    }
+                    SliderEvent::Release(SliderValue::Single(value)) => {
+                        app_slider.update(cx, |this, cx| {
+                            this.set_editor_horizontal_padding(*value, true, cx);
+                        });
+                    }
+                    _ => {}
+                }
+            }));
+        }
         for inp in [
             &accent_input,
             &ct_bg,
@@ -4110,6 +4152,7 @@ impl SettingsView {
             app,
             section: initial_section,
             section_anim_epoch: 0,
+            padding_slider,
             accent_input,
             ct_name,
             ct_bg,
@@ -4307,7 +4350,8 @@ impl Render for SettingsView {
         let view_wrap = view.clone();
         let view_lines = view.clone();
         let view_guides = view.clone();
-        let view_padding = view.clone();
+        let view_pad_reset = view.clone();
+        let padding_slider = self.padding_slider.clone();
         let view_mono = view.clone();
         let view_anim = view.clone();
         let view_zoom_out = view.clone();
@@ -4461,22 +4505,36 @@ impl Render for SettingsView {
                             });
                         }),
                 ))
-                .child(setting_row(
-                    "Editor Margins",
-                    "Keep comfortable reading space around text (scrollbars stay at pane edge)",
-                    &theme,
-                    true,
-                    Switch::new("setting-editor-padding")
-                        .cursor_pointer()
-                        .checked(cfg.editor_padding)
-                        .on_change(move |checked, _, cx| {
-                            view_padding.update(cx, |this, cx| {
-                                this.config.editor_padding = *checked;
-                                this.schedule_config_save(cx);
-                                cx.notify();
+                .child({
+                    let pad = cfg.clamped_editor_horizontal_padding();
+                    let is_default =
+                        (pad - AppConfig::DEFAULT_EDITOR_HORIZONTAL_PADDING).abs() < 0.5;
+                    let slider = SettingSlider::new(
+                        "setting-editor-padding-reset",
+                        &padding_slider,
+                        format!("{pad:.0} px"),
+                    )
+                    .accessibility_label("Horizontal Padding")
+                    .when(!is_default, |s| {
+                        let slider_reset = padding_slider.clone();
+                        s.on_reset(move |window, cx| {
+                            let default_pad = AppConfig::DEFAULT_EDITOR_HORIZONTAL_PADDING;
+                            slider_reset.update(cx, |state, cx| {
+                                state.set_value(default_pad, window, cx);
                             });
-                        }),
-                ))
+                            view_pad_reset.update(cx, |this, cx| {
+                                this.set_editor_horizontal_padding(default_pad, true, cx);
+                            });
+                        })
+                    });
+                    setting_row(
+                        "Horizontal Padding",
+                        "Left and right reading margin (minimum 10 px, scrollbars stay at pane edge)",
+                        &theme,
+                        true,
+                        slider,
+                    )
+                })
                 .child(setting_row(
                     "Animations",
                     "Smooth fade-in dialogs and sidebar transitions (off = reduced motion)",
@@ -5699,20 +5757,12 @@ impl Render for AksharamApp {
                     fold_icon_renderer: None,
                 }
             };
-            let paddings = if self.config.editor_padding {
-                Edges {
-                    top: px(20.),
-                    right: px(32.),
-                    bottom: px(40.),
-                    left: px(32.),
-                }
-            } else {
-                Edges {
-                    top: px(8.),
-                    right: px(10.),
-                    bottom: px(12.),
-                    left: px(10.),
-                }
+            let pad_x = self.config.clamped_editor_horizontal_padding();
+            let paddings = Edges {
+                top: px(20.),
+                right: px(pad_x),
+                bottom: px(40.),
+                left: px(pad_x),
             };
             active_editor.update(cx, |state, _| {
                 state.set_editor_style(editor_style);

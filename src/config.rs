@@ -119,8 +119,8 @@ pub struct AppConfig {
     pub show_line_numbers: bool,
     /// Show indentation guide lines in the editor (off by default).
     pub show_indent_guides: bool,
-    /// Use generous inner text padding in the editor canvas (on by default).
-    pub editor_padding: bool,
+    /// Horizontal inner text padding in pixels (clamped to a fixed minimum so text never touches window edges).
+    pub editor_horizontal_padding: f32,
     /// Show the left Vault sidebar.
     pub sidebar_open: bool,
     /// Use monospace font instead of proportional UI font.
@@ -159,7 +159,7 @@ impl Default for AppConfig {
             word_wrap: true,
             show_line_numbers: false,
             show_indent_guides: false,
-            editor_padding: true,
+            editor_horizontal_padding: Self::DEFAULT_EDITOR_HORIZONTAL_PADDING,
             sidebar_open: true,
             monospace_font: false,
             animations_enabled: true,
@@ -174,6 +174,24 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
+    pub const MIN_EDITOR_HORIZONTAL_PADDING: f32 = 10.0;
+    pub const DEFAULT_EDITOR_HORIZONTAL_PADDING: f32 = 32.0;
+    pub const MAX_EDITOR_HORIZONTAL_PADDING: f32 = 160.0;
+
+    /// Clamps a horizontal editor padding value to valid bounds, falling back to the default for non-finite values.
+    pub fn clamp_editor_horizontal_padding(value: f32) -> f32 {
+        if !value.is_finite() {
+            return Self::DEFAULT_EDITOR_HORIZONTAL_PADDING;
+        }
+        value
+            .round()
+            .clamp(Self::MIN_EDITOR_HORIZONTAL_PADDING, Self::MAX_EDITOR_HORIZONTAL_PADDING)
+    }
+
+    pub fn clamped_editor_horizontal_padding(&self) -> f32 {
+        Self::clamp_editor_horizontal_padding(self.editor_horizontal_padding)
+    }
+
     pub fn effective_preset_id(&self) -> &str {
         if let Some(id) = &self.theme_id {
             return id.as_str();
@@ -376,11 +394,40 @@ mod tests {
         let loaded = AppConfig::load_from(&cfg_path);
         assert_eq!(loaded, cfg);
 
-        // Older configs missing show_tab_save_indicator default to true.
-        let legacy_cfg: AppConfig = serde_json::from_str("{}").unwrap();
+        // Older configs missing show_tab_save_indicator default to true,
+        // and missing editor_horizontal_padding defaults to 32 px.
+        let legacy_cfg: AppConfig = serde_json::from_str(r#"{"editor_padding": false}"#).unwrap();
         assert!(legacy_cfg.show_tab_save_indicator);
+        assert_eq!(
+            legacy_cfg.editor_horizontal_padding,
+            AppConfig::DEFAULT_EDITOR_HORIZONTAL_PADDING
+        );
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn editor_horizontal_padding_clamps_to_bounds_and_handles_non_finite() {
+        assert_eq!(
+            AppConfig::clamp_editor_horizontal_padding(0.0),
+            AppConfig::MIN_EDITOR_HORIZONTAL_PADDING
+        );
+        assert_eq!(
+            AppConfig::clamp_editor_horizontal_padding(-20.0),
+            AppConfig::MIN_EDITOR_HORIZONTAL_PADDING
+        );
+        assert_eq!(
+            AppConfig::clamp_editor_horizontal_padding(48.4),
+            48.0
+        );
+        assert_eq!(
+            AppConfig::clamp_editor_horizontal_padding(500.0),
+            AppConfig::MAX_EDITOR_HORIZONTAL_PADDING
+        );
+        assert_eq!(
+            AppConfig::clamp_editor_horizontal_padding(f32::NAN),
+            AppConfig::DEFAULT_EDITOR_HORIZONTAL_PADDING
+        );
     }
 
     #[test]

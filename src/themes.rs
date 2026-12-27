@@ -343,6 +343,14 @@ pub fn apply_resolved_theme(
         theme.colors.primary_hover = hex_color(accent_hover);
         theme.colors.primary_foreground = hex_color(accent_fg);
         theme.colors.ring = hex_color(palette.accent).opacity(0.55);
+        theme.colors.slider_bar = hex_color(palette.accent);
+        theme.colors.slider_thumb = hex_color(if palette.is_dark {
+            palette.foreground
+        } else {
+            0xffffff
+        });
+        theme.tokens.slider_bar = theme.colors.slider_bar.into();
+        theme.tokens.slider_thumb = theme.colors.slider_thumb.into();
         theme.colors.scrollbar_thumb = hex_color(palette.muted_foreground).opacity(0.28);
         theme.colors.scrollbar_thumb_hover = hex_color(palette.muted_foreground).opacity(0.65);
         if palette.is_dark {

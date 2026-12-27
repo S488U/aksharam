@@ -7,6 +7,7 @@ mod fs_util;
 mod ipc;
 mod markdown;
 mod session;
+mod setting_slider;
 mod shortcuts;
 mod stats;
 mod themes;
