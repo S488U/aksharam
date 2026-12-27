@@ -9,6 +9,27 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TitleBarControlsMode {
+    /// Render `EdgeWindowControls` inside the titlebar (Linux client-side decorations).
+    CustomEdge,
+    /// Use `gpui-component` `TitleBar`'s built-in controls with `WindowControlArea` (Windows).
+    BuiltIn,
+    /// Neither (e.g., server-side decorations on Linux or macOS native traffic lights).
+    None,
+}
+
+/// Selects which titlebar window-control renderer to use for the given OS and decoration mode.
+pub fn titlebar_controls_mode(is_windows: bool, is_client_decorated: bool) -> TitleBarControlsMode {
+    if is_windows {
+        TitleBarControlsMode::BuiltIn
+    } else if is_client_decorated {
+        TitleBarControlsMode::CustomEdge
+    } else {
+        TitleBarControlsMode::None
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WindowControlKind {
     Minimize,
     Maximize,
@@ -392,6 +413,26 @@ mod tests {
         assert!(contains_inclusive(hit, point(px(1004.), px(-2.))));
         assert!(contains_inclusive(hit, point(px(958.), px(45.))));
         assert!(!contains_inclusive(hit, point(px(957.), px(20.))));
+    }
+
+    #[test]
+    fn titlebar_controls_mode_picks_builtin_on_windows_and_custom_on_linux_csd() {
+        assert_eq!(
+            titlebar_controls_mode(true, false),
+            TitleBarControlsMode::BuiltIn
+        );
+        assert_eq!(
+            titlebar_controls_mode(true, true),
+            TitleBarControlsMode::BuiltIn
+        );
+        assert_eq!(
+            titlebar_controls_mode(false, true),
+            TitleBarControlsMode::CustomEdge
+        );
+        assert_eq!(
+            titlebar_controls_mode(false, false),
+            TitleBarControlsMode::None
+        );
     }
 
     #[test]

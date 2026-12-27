@@ -177,7 +177,11 @@ fn main() {
                     px(config::SavedWindowState::MIN_WIDTH),
                     px(config::SavedWindowState::MIN_HEIGHT),
                 )),
-                window_decorations: Some(WindowDecorations::Client),
+                window_decorations: if cfg!(target_os = "windows") {
+                    None
+                } else {
+                    Some(WindowDecorations::Client)
+                },
                 titlebar: Some(titlebar),
                 app_id: Some(brand::APP_ID.to_string()),
                 app_owns_titlebar_drag: true,

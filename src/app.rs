@@ -19,7 +19,9 @@ use crate::vault::{
     retarget_entries_after_rename, scan_vault_tree, search_vault_entries, unique_target_path,
     validate_entry_name,
 };
-use crate::window_controls::EdgeWindowControls;
+use crate::window_controls::{
+    EdgeWindowControls, TitleBarControlsMode, titlebar_controls_mode,
+};
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::animation::{ease_in_out_cubic, ease_out_cubic};
 use gpui_kit::base::input::{DiagnosticColors, Editor as BaseEditor, InputEditorStyle};
@@ -2053,10 +2055,14 @@ impl AksharamApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let radii = window_corner_radii(window, cx);
+        let controls_mode = titlebar_controls_mode(
+            cfg!(target_os = "windows"),
+            matches!(window.window_decorations(), Decorations::Client { .. }),
+        );
         let view = cx.entity().clone();
         TitleBar::new()
             .h(px(46.))
-            .window_controls(false)
+            .window_controls(controls_mode == TitleBarControlsMode::BuiltIn)
             .rounded_tl(radii.top_left)
             .rounded_tr(radii.top_right)
             .child(
@@ -2070,7 +2076,7 @@ impl AksharamApp {
                             .flex_1()
                             .h_full()
                             .on_click(|ev, window, _| {
-                                if ev.click_count() == 2 {
+                                if !cfg!(target_os = "windows") && ev.click_count() == 2 {
                                     window.zoom_window();
                                 }
                             }),
@@ -2104,36 +2110,26 @@ impl AksharamApp {
                                         this.toggle_theme(window, cx);
                                     })),
                             )
-                            .when(
-                                matches!(
-                                    window.window_decorations(),
-                                    Decorations::Client { .. }
-                                ),
-                                |this| {
-                                    let wc = window.window_controls();
-                                    let is_max = window.is_maximized();
-                                    let view_close = view.clone();
-                                    this.child(EdgeWindowControls::new(
-                                        wc.minimize,
-                                        wc.maximize,
-                                        is_max,
-                                        move |window, cx| {
-                                            view_close.update(cx, |this, cx| {
-                                                this.capture_window_state(window);
-                                                this.flush_on_exit(cx);
-                                            });
-                                            window.remove_window();
-                                        },
-                                    ))
-                                },
-                            )
-                            .when(
-                                !matches!(
-                                    window.window_decorations(),
-                                    Decorations::Client { .. }
-                                ),
-                                |this| this.pr_2(),
-                            ),
+                            .when(controls_mode == TitleBarControlsMode::CustomEdge, |this| {
+                                let wc = window.window_controls();
+                                let is_max = window.is_maximized();
+                                let view_close = view.clone();
+                                this.child(EdgeWindowControls::new(
+                                    wc.minimize,
+                                    wc.maximize,
+                                    is_max,
+                                    move |window, cx| {
+                                        view_close.update(cx, |this, cx| {
+                                            this.capture_window_state(window);
+                                            this.flush_on_exit(cx);
+                                        });
+                                        window.remove_window();
+                                    },
+                                ))
+                            })
+                            .when(controls_mode != TitleBarControlsMode::CustomEdge, |this| {
+                                this.pr_2()
+                            }),
                     ),
             )
             .into_any_element()
@@ -5793,6 +5789,10 @@ impl Render for AksharamApp {
 
         let view = cx.entity().clone();
         let view_ctx = cx.entity().clone();
+        let controls_mode = titlebar_controls_mode(
+            cfg!(target_os = "windows"),
+            matches!(window.window_decorations(), Decorations::Client { .. }),
+        );
 
         v_flex()
             .size_full()
@@ -5883,7 +5883,7 @@ impl Render for AksharamApp {
             .child(
                 TitleBar::new()
                     .h(px(46.))
-                    .window_controls(false)
+                    .window_controls(controls_mode == TitleBarControlsMode::BuiltIn)
                     .rounded_tl(radii.top_left)
                     .rounded_tr(radii.top_right)
                     .child(
@@ -6057,7 +6057,7 @@ impl Render for AksharamApp {
                                     .flex_1()
                                     .h_full()
                                     .on_click(|ev, window, _| {
-                                        if ev.click_count() == 2 {
+                                        if !cfg!(target_os = "windows") && ev.click_count() == 2 {
                                             window.zoom_window();
                                         }
                                     }),
@@ -6117,10 +6117,7 @@ impl Render for AksharamApp {
                                             })),
                                     )
                                     .when(
-                                        matches!(
-                                            window.window_decorations(),
-                                            Decorations::Client { .. }
-                                        ),
+                                        controls_mode == TitleBarControlsMode::CustomEdge,
                                         |this| {
                                             let wc = window.window_controls();
                                             let is_max = window.is_maximized();
@@ -6142,10 +6139,7 @@ impl Render for AksharamApp {
                                         },
                                     )
                                     .when(
-                                        !matches!(
-                                            window.window_decorations(),
-                                            Decorations::Client { .. }
-                                        ),
+                                        controls_mode != TitleBarControlsMode::CustomEdge,
                                         |this| this.pr_2(),
                                     ),
                             ),
