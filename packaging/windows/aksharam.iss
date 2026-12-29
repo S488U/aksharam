@@ -1,9 +1,9 @@
 ; Aksharam per-user Windows installer (Inno Setup 6)
 ; Build with:
-;   ISCC.exe /DAppVersion=0.1.3 /DExeSource=..\..\target\release\aksharam.exe /DOutputDir=..\..\dist packaging\windows\aksharam.iss
+;   ISCC.exe /DAppVersion=0.1.4 /DExeSource=..\..\target\release\aksharam.exe /DOutputDir=..\..\dist packaging\windows\aksharam.iss
 
 #ifndef AppVersion
-  #define AppVersion "0.1.3"
+  #define AppVersion "0.1.4"
 #endif
 #ifndef ExeSource
   #define ExeSource "..\..\target\release\aksharam.exe"
