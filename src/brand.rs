@@ -25,19 +25,21 @@ pub const LEGACY_XDG_APP: &str = "NotePad";
 
 pub const REPO_URL: &str = "https://github.com/S488U/aksharam";
 pub const ISSUES_URL: &str = "https://github.com/S488U/aksharam/issues";
+pub const LICENSE_URL: &str = "https://github.com/S488U/aksharam/blob/main/LICENSE";
 pub const AUTHOR_HANDLE: &str = "S488U";
+pub const AUTHOR_URL: &str = "https://github.com/S488U";
 
-/// Returns the version string prefixed with `v` (e.g. `"v0.1.0"`).
-pub fn version_tag() -> String {
-    format!("v{}", APP_VERSION)
+/// Returns the version string formatted for the About page (e.g. `"version 0.1.3"`).
+pub fn version_label() -> String {
+    format!("version {APP_VERSION}")
 }
 
-/// Returns the theme-adaptive author credit line shown in the About page.
-pub fn built_with_label(is_dark: bool) -> &'static str {
+/// Returns the theme-adaptive author credit prefix shown before the author link.
+pub fn built_with_prefix(is_dark: bool) -> &'static str {
     if is_dark {
-        "Built with 🤍 S488U"
+        "Built with 🤍 "
     } else {
-        "Built with 🖤 S488U"
+        "Built with 🖤 "
     }
 }
 
@@ -49,13 +51,13 @@ mod tests {
     fn version_comes_from_cargo_toml() {
         assert_eq!(APP_VERSION, env!("CARGO_PKG_VERSION"));
         assert!(!APP_VERSION.is_empty());
-        assert_eq!(version_tag(), format!("v{}", APP_VERSION));
+        assert_eq!(version_label(), format!("version {APP_VERSION}"));
     }
 
     #[test]
     fn theme_adaptive_author_credit_switches_heart() {
-        assert_eq!(built_with_label(false), "Built with 🖤 S488U");
-        assert_eq!(built_with_label(true), "Built with 🤍 S488U");
+        assert_eq!(built_with_prefix(false), "Built with 🖤 ");
+        assert_eq!(built_with_prefix(true), "Built with 🤍 ");
     }
 
     #[test]
@@ -67,5 +69,10 @@ mod tests {
         assert_eq!(APP_TYPE, "Text Editor");
         assert_eq!(REPO_URL, "https://github.com/S488U/aksharam");
         assert_eq!(ISSUES_URL, "https://github.com/S488U/aksharam/issues");
+        assert_eq!(
+            LICENSE_URL,
+            "https://github.com/S488U/aksharam/blob/main/LICENSE"
+        );
+        assert_eq!(AUTHOR_URL, "https://github.com/S488U");
     }
 }

@@ -67,6 +67,7 @@ Implemented in [src/themes.rs](../src/themes.rs) and applied via `Theme::change(
 - Centered modal `Dialog` with `DialogEntrance::Fade`, `.p_0()`, `.content(...)` zero-gap layout, top-right `×` close button, and no redundant bottom footer button.
 - **Left Rail (`216 px`)**: `Appearance`, `Themes & Accent`, `Vault & Files`, `Saving & Status`, `Shortcuts`, and `About` pinned at the bottom.
 - **Right Pane**: Section header with subtitle and scrollable body (`overflow_y_scrollbar()`).
+- **About Section**: Non-scrolling layout with the standard Settings header (`About Aksharam` + description), a centered identity block in the middle space (`64 px` app icon, `Aksharam` title, `version <ver>`, **GitHub** and **Report a Bug** buttons), and bottom-anchored click-to-copy **Config File** and **Active Vault** path rows above a footer with underlined clickable **S488U** and **MIT License** links.
 
 ---
 

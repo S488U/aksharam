@@ -4335,10 +4335,7 @@ impl Render for SettingsView {
                 "Keyboard Shortcuts",
                 "Click Record on any shortcut and press a new key combination.",
             ),
-            SettingsSection::About => (
-                "About Aksharam",
-                brand::APP_DESCRIPTION,
-            ),
+            SettingsSection::About => ("About Aksharam", brand::APP_DESCRIPTION),
         };
 
         let view_light = view.clone();
@@ -5293,119 +5290,144 @@ impl Render for SettingsView {
                     .into_any_element()
             }
 
-            SettingsSection::About => v_flex()
-                .gap_2p5()
-                .py_1()
-                .child(
-                    h_flex()
-                        .gap_3p5()
-                        .items_center()
-                        .justify_between()
-                        .p_3p5()
-                        .rounded_lg()
-                        .bg(theme.secondary.opacity(0.6))
-                        .border_1()
-                        .border_color(theme.border)
-                        .child(
-                            h_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap_3()
-                                .items_center()
-                                .child(
-                                    img("icons/aksharam.png")
-                                        .size(px(52.))
-                                        .flex_shrink_0(),
-                                )
-                                .child(
-                                    v_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .gap_0p5()
-                                        .child(
-                                            Label::new(brand::APP_NAME)
-                                                .text_lg()
-                                                .font_semibold(),
-                                        )
-                                        .child(
-                                            Label::new(format!(
-                                                "Version {} · {} · {}",
-                                                brand::APP_VERSION,
-                                                brand::APP_CATEGORY,
-                                                brand::APP_TYPE
-                                            ))
+            SettingsSection::About => {
+                let config_path_label = AppConfig::config_file_path().display().to_string();
+                let is_dark = theme.mode.is_dark();
+
+                v_flex()
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .items_center()
+                    .justify_between()
+                    // Centered identity block occupying the generous middle space
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .w_full()
+                            .items_center()
+                            .justify_center()
+                            .gap_2()
+                            .child(img("icons/aksharam.png").size(px(64.)).flex_shrink_0())
+                            .child(
+                                v_flex()
+                                    .items_center()
+                                    .gap_0p5()
+                                    .child(
+                                        Label::new(brand::APP_NAME)
+                                            .text_xl()
+                                            .font_semibold()
+                                            .text_color(theme.foreground),
+                                    )
+                                    .child(
+                                        Label::new(brand::version_label())
                                             .text_xs()
                                             .text_color(theme.muted_foreground),
-                                        ),
-                                ),
-                        )
-                        .child(
-                            h_flex()
-                                .gap_2()
-                                .flex_shrink_0()
-                                .items_center()
-                                .child(
-                                    Button::new("about-report-bug")
-                                        .small()
-                                        .outline()
-                                        .cursor_pointer()
-                                        .icon(Icon::new(LucideIcon::Bug))
-                                        .label("Report a Bug")
-                                        .on_click(|_, _, cx| cx.open_url(brand::ISSUES_URL)),
-                                )
-                                .child(
-                                    Button::new("about-github-repo")
-                                        .small()
-                                        .ghost()
-                                        .cursor_pointer()
-                                        .icon(Icon::new(LucideIcon::Github))
-                                        .label(format!("{}/{}", brand::AUTHOR_HANDLE, brand::APP_SLUG))
-                                        .on_click(|_, _, cx| cx.open_url(brand::REPO_URL)),
-                                ),
-                        ),
-                )
-                .child(about_row(
-                    "Identity & Classification",
-                    &format!(
-                        "{} (\"{}\") · {} · {} · {} / {}",
-                        brand::APP_NAME,
-                        brand::APP_SYMBOL,
-                        brand::APP_ID,
-                        brand::version_tag(),
-                        brand::APP_CATEGORY,
-                        brand::APP_TYPE
-                    ),
-                    &theme,
-                ))
-                .child(about_row(
-                    "Design Highlights",
-                    "Multi-tab editor, Vault explorer, custom themes & accents, live Markdown preview, debounced SSD-safe auto-save, and session restore.",
-                    &theme,
-                ))
-                .child(about_row(
-                    "Config File",
-                    &AppConfig::config_file_path().display().to_string(),
-                    &theme,
-                ))
-                .child(about_row("Active Vault", &vault_dir_label, &theme))
-                .child(
-                    h_flex()
-                        .pt_2()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            Label::new(brand::built_with_label(theme.mode.is_dark()))
-                                .text_sm()
-                                .font_medium()
-                                .text_color(theme.foreground),
-                        )
-                        .child(
-                            Label::new(format!("MIT License · {}", brand::REPO_URL))
-                                .text_xs()
-                                .text_color(theme.muted_foreground),
-                        ),
-                )
-                .into_any_element(),
+                                    ),
+                            )
+                            .child(
+                                h_flex()
+                                    .pt_2()
+                                    .gap_2()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        Button::new("about-github-repo")
+                                            .small()
+                                            .secondary()
+                                            .cursor_pointer()
+                                            .icon(Icon::new(LucideIcon::Github))
+                                            .label(format!(
+                                                "{}/{}",
+                                                brand::AUTHOR_HANDLE,
+                                                brand::APP_SLUG
+                                            ))
+                                            .on_click(|_, _, cx| cx.open_url(brand::REPO_URL)),
+                                    )
+                                    .child(
+                                        Button::new("about-report-bug")
+                                            .small()
+                                            .outline()
+                                            .cursor_pointer()
+                                            .icon(Icon::new(LucideIcon::Bug))
+                                            .label("Report a Bug")
+                                            .on_click(|_, _, cx| cx.open_url(brand::ISSUES_URL)),
+                                    ),
+                            ),
+                    )
+                    // Bottom-anchored Config & Active Vault paths + footer links
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .flex_shrink_0()
+                            .gap_3p5()
+                            .child(
+                                v_flex()
+                                    .w_full()
+                                    .rounded_lg()
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .bg(theme.background)
+                                    .overflow_hidden()
+                                    .child(about_meta_row(
+                                        "about-meta-config",
+                                        "Config File",
+                                        &config_path_label,
+                                        true,
+                                        true,
+                                        true,
+                                        &theme,
+                                    ))
+                                    .child(about_meta_row(
+                                        "about-meta-vault",
+                                        "Active Vault",
+                                        &vault_dir_label,
+                                        true,
+                                        true,
+                                        false,
+                                        &theme,
+                                    )),
+                            )
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .px_1()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        h_flex()
+                                            .items_center()
+                                            .text_xs()
+                                            .font_medium()
+                                            .text_color(theme.foreground)
+                                            .child(brand::built_with_prefix(is_dark))
+                                            .child(
+                                                div()
+                                                    .id("about-author-link")
+                                                    .cursor_pointer()
+                                                    .underline()
+                                                    .hover(|s| s.opacity(0.75))
+                                                    .on_click(|_, _, cx| {
+                                                        cx.open_url(brand::AUTHOR_URL)
+                                                    })
+                                                    .child(brand::AUTHOR_HANDLE),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("about-license-link")
+                                            .cursor_pointer()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .underline()
+                                            .hover(|s| s.text_color(theme.foreground))
+                                            .on_click(|_, _, cx| cx.open_url(brand::LICENSE_URL))
+                                            .child("MIT License"),
+                                    ),
+                            ),
+                    )
+                    .into_any_element()
+            }
         };
 
         let dialog_radius = theme.radius_lg;
@@ -5523,11 +5545,13 @@ impl Render for SettingsView {
                                 v_flex()
                                     .gap_1()
                                     .child(Label::new(section_title).text_base().font_semibold())
-                                    .child(
-                                        Label::new(section_subtitle)
-                                            .text_xs()
-                                            .text_color(theme.muted_foreground),
-                                    ),
+                                    .when(!section_subtitle.is_empty(), |this| {
+                                        this.child(
+                                            Label::new(section_subtitle)
+                                                .text_xs()
+                                                .text_color(theme.muted_foreground),
+                                        )
+                                    }),
                             )
                             .child(
                                 Button::new("settings-x")
@@ -5540,7 +5564,31 @@ impl Render for SettingsView {
                                     }),
                             ),
                     )
-                    .child(
+                    .child(if self.section == SettingsSection::About {
+                        v_flex()
+                            .flex_1()
+                            .min_h_0()
+                            .rounded_br(dialog_radius)
+                            .px_6()
+                            .pt_3()
+                            .pb_4()
+                            .child(if cfg.animations_enabled && self.section_anim_epoch > 0 {
+                                v_flex()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .child(body_content)
+                                    .with_animation(
+                                        ("settings-tab-fade", self.section_anim_epoch),
+                                        Animation::new(Duration::from_millis(150))
+                                            .with_easing(ease_out_cubic),
+                                        |this, delta| this.opacity(0.35 + 0.65 * delta),
+                                    )
+                                    .into_any_element()
+                            } else {
+                                body_content
+                            })
+                            .into_any_element()
+                    } else {
                         div()
                             .flex_1()
                             .min_h_0()
@@ -5560,8 +5608,9 @@ impl Render for SettingsView {
                                     .into_any_element()
                             } else {
                                 body_content
-                            }),
-                    ),
+                            })
+                            .into_any_element()
+                    }),
             )
     }
 }
@@ -5628,18 +5677,71 @@ fn color_field(
         )
 }
 
-fn about_row(label: &str, value: &str, theme: &Theme) -> impl IntoElement {
-    v_flex()
-        .py_2p5()
-        .gap_1()
-        .border_b_1()
-        .border_color(theme.border)
-        .child(Label::new(label.to_string()).text_sm().font_medium())
+fn about_meta_row(
+    id: &'static str,
+    label: &str,
+    value: &str,
+    mono: bool,
+    copyable: bool,
+    divider: bool,
+    theme: &Theme,
+) -> impl IntoElement {
+    let copied_label = label.to_string();
+    let copied_value = value.to_string();
+    let base = h_flex()
+        .w_full()
+        .h(px(34.))
+        .px_3()
+        .gap_3()
+        .items_center()
+        .justify_between()
+        .when(divider, |this| this.border_b_1().border_color(theme.border))
         .child(
-            Label::new(value.to_string())
+            Label::new(label.to_string())
                 .text_xs()
-                .text_color(theme.muted_foreground),
+                .font_medium()
+                .text_color(theme.muted_foreground)
+                .flex_shrink_0(),
         )
+        .child(
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_1p5()
+                .items_center()
+                .justify_end()
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(theme.foreground)
+                        .when(mono, |this| {
+                            this.font_family(theme.mono_font_family.clone())
+                        })
+                        .truncate()
+                        .child(value.to_string()),
+                )
+                .when(copyable, |this| {
+                    this.child(
+                        Icon::new(LucideIcon::Copy)
+                            .size(px(12.))
+                            .text_color(theme.muted_foreground.opacity(0.75)),
+                    )
+                }),
+        );
+
+    if copyable {
+        base.id(id)
+            .cursor_pointer()
+            .hover(|s| s.bg(theme.secondary.opacity(0.55)))
+            .on_click(move |_, window, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(copied_value.clone()));
+                window.push_notification(format!("Copied {copied_label}"), cx);
+            })
+            .into_any_element()
+    } else {
+        base.into_any_element()
+    }
 }
 
 fn setting_row(
