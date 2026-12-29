@@ -33,7 +33,6 @@ DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 ; Per-user install under %LOCALAPPDATA%\Programs\Aksharam (no admin UAC prompt required).
 PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir={#OutputDir}

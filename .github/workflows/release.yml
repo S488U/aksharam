@@ -171,7 +171,7 @@ jobs:
       - name: Build release binary
         run: cargo build --release --locked
 
-      - name: Verify embedded PE metadata
+      - name: Verify embedded PE metadata and static CRT
         shell: pwsh
         run: |
           $versionLine = Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1
@@ -180,6 +180,12 @@ jobs:
           Write-Host "ProductName=$($info.ProductName) FileVersion=$($info.FileVersion) Description=$($info.FileDescription)"
           if ($info.ProductName -ne "Aksharam") { throw "Unexpected ProductName: $($info.ProductName)" }
           if ($info.FileVersion -ne $version) { throw "Expected FileVersion $version, got $($info.FileVersion)" }
+          $deps = dumpbin /nologo /dependents "target\release\aksharam.exe"
+          Write-Host ($deps -join "`n")
+          $bad = $deps | Where-Object { $_ -match '(?i)\b(vcruntime140|msvcp140)[0-9_]*\.dll\b' }
+          if ($bad) {
+            throw "Release binary still depends on VC++ runtime DLL(s): $($bad -join ', ')"
+          }
 
       - name: Stage portable .exe and build Inno Setup installer
         shell: pwsh

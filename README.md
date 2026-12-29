@@ -60,7 +60,7 @@ Get the latest prebuilt release from [GitHub Releases](https://github.com/S488U/
 
 Linux release packages are built on Ubuntu 22.04 (`GLIBC 2.35`), so they work on Ubuntu 22.04+, Debian 12+, Arch Linux, and newer distributions.
 
-> **Windows SmartScreen note:** Release builds are currently unsigned, so Windows may show *"Windows protected your PC"* on first run. Click **More info → Run anyway** if you downloaded the file from the official GitHub Releases page.
+> **Windows notes:** Release builds are currently unsigned, so Windows SmartScreen may show *"Windows protected your PC"* on first run — click **More info → Run anyway** if you downloaded the file from the official GitHub Releases page. On Windows 11, the optional **"Open with Aksharam"** context-menu entry appears under **Show more options**.
 
 ## Build from source
 
