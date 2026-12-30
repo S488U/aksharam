@@ -92,8 +92,8 @@ fn scan_dir_recursive(
         }
     }
 
-    dirs.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
-    files.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+    dirs.sort_by_cached_key(|(name, _)| name.to_lowercase());
+    files.sort_by_cached_key(|(name, _)| name.to_lowercase());
 
     for (name, path) in dirs {
         if out.len() >= MAX_VAULT_ENTRIES {
@@ -153,22 +153,21 @@ pub fn search_vault_entries(root: &Path, query: &str, max_results: usize) -> Vec
             let Some(name_str) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            let name = name_str.to_string();
             let (is_dir, is_file) = entry_kind(&entry, &path);
             if should_skip_entry(name_str, is_dir) {
                 continue;
             }
-            let rel_parent = path
-                .parent()
-                .and_then(|p| p.strip_prefix(root).ok())
-                .map(|p| p.to_string_lossy().replace('\\', "/"))
-                .filter(|s| !s.is_empty());
 
             if is_dir {
-                if name.to_ascii_lowercase().contains(&q) {
+                if name_str.to_ascii_lowercase().contains(&q) {
+                    let rel_parent = path
+                        .parent()
+                        .and_then(|p| p.strip_prefix(root).ok())
+                        .map(|p| p.to_string_lossy().replace('\\', "/"))
+                        .filter(|s| !s.is_empty());
                     matches.push(VaultEntry {
                         path: path.clone(),
-                        name,
+                        name: name_str.to_string(),
                         is_dir: true,
                         depth: 0,
                         expanded: false,
@@ -178,7 +177,16 @@ pub fn search_vault_entries(root: &Path, query: &str, max_results: usize) -> Vec
                 if depth + 1 < MAX_SCAN_DEPTH {
                     queue.push_back((path, depth + 1));
                 }
-            } else if is_file && is_likely_text_file(&path) && name.to_ascii_lowercase().contains(&q) {
+            } else if is_file
+                && is_likely_text_file(&path)
+                && name_str.to_ascii_lowercase().contains(&q)
+            {
+                let name = name_str.to_string();
+                let rel_parent = path
+                    .parent()
+                    .and_then(|p| p.strip_prefix(root).ok())
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .filter(|s| !s.is_empty());
                 matches.push(VaultEntry {
                     path,
                     name,
@@ -195,15 +203,9 @@ pub fn search_vault_entries(root: &Path, query: &str, max_results: usize) -> Vec
         }
     }
 
-    matches.sort_by(|a, b| {
-        let a_lower = a.name.to_ascii_lowercase();
-        let b_lower = b.name.to_ascii_lowercase();
-        let a_prefix = a_lower.starts_with(&q);
-        let b_prefix = b_lower.starts_with(&q);
-        b_prefix
-            .cmp(&a_prefix)
-            .then_with(|| b.is_dir.cmp(&a.is_dir))
-            .then_with(|| a_lower.cmp(&b_lower))
+    matches.sort_by_cached_key(|entry| {
+        let lower = entry.name.to_ascii_lowercase();
+        (!lower.starts_with(&q), !entry.is_dir, lower)
     });
     matches.truncate(max_results);
     matches
