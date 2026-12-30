@@ -13,9 +13,10 @@ use crate::themes::{
     resolve_palette,
 };
 use crate::vault::{
-    SidebarTreeRow, VaultEntry, VaultWatcher, build_sidebar_rows, display_entry_name,
-    existing_untitled_indices_in_dir, expand_dir_sync, insert_entry_sorted, move_entry,
-    rename_entry, rename_stem_selection_len, resolve_implicit_save_dir, resolve_new_file_name,
+    MAX_SYNC_EXPAND_ENTRIES, SidebarTreeRow, VaultEntry, VaultWatcher, build_sidebar_rows,
+    display_entry_name, existing_untitled_indices_in_dir, existing_untitled_indices_in_entries,
+    expand_dir_sync_bounded, insert_entry_sorted, move_entry, rename_entry,
+    rename_stem_selection_len, resolve_implicit_save_dir, resolve_new_file_name,
     retarget_entries_after_rename, scan_vault_tree, search_vault_entries,
     should_refresh_vault_on_open, unique_target_path, validate_entry_name,
 };
@@ -587,7 +588,15 @@ impl AksharamApp {
             .iter()
             .filter_map(TabDocument::occupied_untitled_index)
             .collect();
-        used.extend(existing_untitled_indices_in_dir(dir));
+        let vault_root = self.config.active_vault_dir();
+        let dir_loaded = !self.vault_loading
+            && !self.vault_entries.is_empty()
+            && (dir == vault_root || self.expanded_dirs.contains(dir));
+        if dir_loaded {
+            used.extend(existing_untitled_indices_in_entries(&self.vault_entries, dir));
+        } else {
+            used.extend(existing_untitled_indices_in_dir(dir));
+        }
         lowest_unused_untitled_index(used)
     }
 
@@ -2469,9 +2478,18 @@ impl AksharamApp {
                 let is_dir = matches!(edit, SidebarInlineEdit::CreateFolder { .. });
                 let root = self.config.active_vault_dir();
                 if parent_dir != &root {
-                    expand_dir_sync(&mut self.vault_entries, &root, parent_dir, &mut self.expanded_dirs);
+                    let deferred = expand_dir_sync_bounded(
+                        &mut self.vault_entries,
+                        &root,
+                        parent_dir,
+                        &mut self.expanded_dirs,
+                        MAX_SYNC_EXPAND_ENTRIES,
+                    );
                     if let Some(watcher) = self.vault_watcher.as_mut() {
                         watcher.sync_dirs(&root, &self.expanded_dirs);
+                    }
+                    if deferred {
+                        self.refresh_vault_tree(cx);
                     }
                 }
                 let rows = build_sidebar_rows(&self.vault_entries, &root, Some((parent_dir, is_dir)));

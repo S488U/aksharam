@@ -14,9 +14,10 @@ pub struct VaultEntry {
     pub parent_hint: Option<String>,
 }
 
-const MAX_SCAN_DEPTH: usize = 8;
+const MAX_SCAN_DEPTH: usize = 32;
 const MAX_VAULT_ENTRIES: usize = 10_000;
 const MAX_SEARCH_VISITS: usize = 25_000;
+pub const MAX_SYNC_EXPAND_ENTRIES: usize = 250;
 
 /// Returns the sidebar display label for a vault entry, optionally hiding file extensions.
 /// Directories and dotfiles always preserve their full name.
@@ -42,11 +43,25 @@ fn should_skip_entry(name: &str, is_dir: bool) -> bool {
     matches!(name, ".DS_Store" | "Thumbs.db") || (name.starts_with('.') && name.contains(".tmp."))
 }
 
-fn entry_kind(entry: &fs::DirEntry, path: &Path) -> (bool, bool) {
+fn entry_kind(entry: &fs::DirEntry, path: &Path) -> (bool, bool, bool) {
     match entry.file_type() {
-        Ok(ft) if !ft.is_symlink() => (ft.is_dir(), ft.is_file()),
-        _ => (path.is_dir(), path.is_file()),
+        Ok(ft) if !ft.is_symlink() => (ft.is_dir(), ft.is_file(), false),
+        _ => (path.is_dir(), path.is_file(), true),
     }
+}
+
+fn should_descend_dir(
+    path: &Path,
+    is_symlink: bool,
+    visited_canonical: &mut HashSet<PathBuf>,
+) -> bool {
+    if !is_symlink {
+        return true;
+    }
+    let Ok(canonical) = fs::canonicalize(path) else {
+        return false;
+    };
+    visited_canonical.insert(canonical)
 }
 
 /// Scans `root` into a flat, depth-annotated tree list respecting `expanded_dirs`.
@@ -56,7 +71,18 @@ pub fn scan_vault_tree(root: &Path, expanded_dirs: &HashSet<PathBuf>) -> Vec<Vau
     if !root.is_dir() {
         return out;
     }
-    scan_dir_recursive(root, 0, expanded_dirs, &mut out);
+    let mut visited_canonical = HashSet::new();
+    if let Ok(canon) = fs::canonicalize(root) {
+        visited_canonical.insert(canon);
+    }
+    scan_dir_recursive(
+        root,
+        0,
+        expanded_dirs,
+        &mut visited_canonical,
+        &mut out,
+        MAX_VAULT_ENTRIES,
+    );
     out
 }
 
@@ -64,40 +90,49 @@ fn scan_dir_recursive(
     dir: &Path,
     depth: usize,
     expanded_dirs: &HashSet<PathBuf>,
+    visited_canonical: &mut HashSet<PathBuf>,
     out: &mut Vec<VaultEntry>,
-) {
-    if depth >= MAX_SCAN_DEPTH || out.len() >= MAX_VAULT_ENTRIES {
-        return;
+    entry_limit: usize,
+) -> bool {
+    if depth >= MAX_SCAN_DEPTH || out.len() >= entry_limit {
+        return out.len() >= entry_limit;
     }
     let Ok(read_dir) = fs::read_dir(dir) else {
-        return;
+        return false;
     };
 
     let mut dirs = Vec::new();
     let mut files = Vec::new();
+    let mut truncated = false;
 
     for entry in read_dir.flatten() {
         let path = entry.path();
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        let (is_dir, is_file) = entry_kind(&entry, &path);
+        let (is_dir, is_file, is_symlink) = entry_kind(&entry, &path);
         if should_skip_entry(name, is_dir) {
             continue;
         }
         if is_dir {
-            dirs.push((name.to_string(), path));
+            dirs.push((name.to_string(), path, is_symlink));
         } else if is_file && is_likely_text_file(&path) {
             files.push((name.to_string(), path));
         }
+        if dirs.len() + files.len() > entry_limit.saturating_sub(out.len()) {
+            truncated = true;
+            if entry_limit < MAX_VAULT_ENTRIES {
+                return true;
+            }
+        }
     }
 
-    dirs.sort_by_cached_key(|(name, _)| name.to_lowercase());
+    dirs.sort_by_cached_key(|(name, _, _)| name.to_lowercase());
     files.sort_by_cached_key(|(name, _)| name.to_lowercase());
 
-    for (name, path) in dirs {
-        if out.len() >= MAX_VAULT_ENTRIES {
-            return;
+    for (name, path, is_symlink) in dirs {
+        if out.len() >= entry_limit {
+            return true;
         }
         let expanded = expanded_dirs.contains(&path);
         out.push(VaultEntry {
@@ -108,14 +143,20 @@ fn scan_dir_recursive(
             expanded,
             parent_hint: None,
         });
-        if expanded {
-            scan_dir_recursive(&path, depth + 1, expanded_dirs, out);
+        if expanded && should_descend_dir(&path, is_symlink, visited_canonical) {
+            if scan_dir_recursive(&path, depth + 1, expanded_dirs, visited_canonical, out, entry_limit)
+            {
+                truncated = true;
+                if entry_limit < MAX_VAULT_ENTRIES {
+                    return true;
+                }
+            }
         }
     }
 
     for (name, path) in files {
-        if out.len() >= MAX_VAULT_ENTRIES {
-            return;
+        if out.len() >= entry_limit {
+            return true;
         }
         out.push(VaultEntry {
             path,
@@ -126,6 +167,7 @@ fn scan_dir_recursive(
             parent_hint: None,
         });
     }
+    truncated
 }
 
 /// Searches folders and text files under `root` matching `query` case-insensitively.
@@ -136,6 +178,10 @@ pub fn search_vault_entries(root: &Path, query: &str, max_results: usize) -> Vec
     }
 
     let mut matches = Vec::new();
+    let mut visited_canonical = HashSet::new();
+    if let Ok(canon) = fs::canonicalize(root) {
+        visited_canonical.insert(canon);
+    }
     let mut queue: VecDeque<(PathBuf, usize)> = VecDeque::new();
     queue.push_back((root.to_path_buf(), 0));
     let mut visited = 0usize;
@@ -153,7 +199,7 @@ pub fn search_vault_entries(root: &Path, query: &str, max_results: usize) -> Vec
             let Some(name_str) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            let (is_dir, is_file) = entry_kind(&entry, &path);
+            let (is_dir, is_file, is_symlink) = entry_kind(&entry, &path);
             if should_skip_entry(name_str, is_dir) {
                 continue;
             }
@@ -174,7 +220,9 @@ pub fn search_vault_entries(root: &Path, query: &str, max_results: usize) -> Vec
                         parent_hint: rel_parent,
                     });
                 }
-                if depth + 1 < MAX_SCAN_DEPTH {
+                if depth + 1 < MAX_SCAN_DEPTH
+                    && should_descend_dir(&path, is_symlink, &mut visited_canonical)
+                {
                     queue.push_back((path, depth + 1));
                 }
             } else if is_file
@@ -391,14 +439,34 @@ pub fn should_refresh_vault_on_open(
 
 /// Synchronously expands `target_dir` (and any collapsed ancestors inside `vault_root`)
 /// inside `entries` so the folder opens in a single frame with no pop-in or jump.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn expand_dir_sync(
     entries: &mut Vec<VaultEntry>,
     vault_root: &Path,
     target_dir: &Path,
     expanded_dirs: &mut HashSet<PathBuf>,
 ) {
+    let _ = expand_dir_sync_bounded(
+        entries,
+        vault_root,
+        target_dir,
+        expanded_dirs,
+        MAX_VAULT_ENTRIES,
+    );
+}
+
+/// Bounded variant of `expand_dir_sync` for the UI thread.
+/// Returns `true` if any expanded folder exceeded `sync_entry_limit` and should
+/// be populated asynchronously via `refresh_vault_tree`.
+pub fn expand_dir_sync_bounded(
+    entries: &mut Vec<VaultEntry>,
+    vault_root: &Path,
+    target_dir: &Path,
+    expanded_dirs: &mut HashSet<PathBuf>,
+    sync_entry_limit: usize,
+) -> bool {
     if !target_dir.starts_with(vault_root) || target_dir == vault_root {
-        return;
+        return false;
     }
     let mut chain = Vec::new();
     let mut cur = target_dir;
@@ -406,11 +474,17 @@ pub fn expand_dir_sync(
         chain.push(cur.to_path_buf());
         match cur.parent() {
             Some(p) => cur = p,
-            None => return,
+            None => return false,
         }
     }
     chain.reverse();
 
+    let mut visited_canonical = HashSet::new();
+    if let Ok(canon) = fs::canonicalize(vault_root) {
+        visited_canonical.insert(canon);
+    }
+
+    let mut needs_async_refresh = false;
     for dir in chain {
         expanded_dirs.insert(dir.clone());
         let Some(pos) = entries.iter().position(|e| e.is_dir && e.path == dir) else {
@@ -424,10 +498,23 @@ pub fn expand_dir_sync(
         if child_depth >= MAX_SCAN_DEPTH || entries.len() >= MAX_VAULT_ENTRIES {
             continue;
         }
+        let budget = sync_entry_limit.min(MAX_VAULT_ENTRIES.saturating_sub(entries.len()));
         let mut children = Vec::new();
-        scan_dir_recursive(&dir, child_depth, expanded_dirs, &mut children);
-        entries.splice((pos + 1)..(pos + 1), children);
+        let hit_limit = scan_dir_recursive(
+            &dir,
+            child_depth,
+            expanded_dirs,
+            &mut visited_canonical,
+            &mut children,
+            budget,
+        );
+        if hit_limit && sync_entry_limit < MAX_VAULT_ENTRIES {
+            needs_async_refresh = true;
+        } else {
+            entries.splice((pos + 1)..(pos + 1), children);
+        }
     }
+    needs_async_refresh
 }
 
 /// Resolves a newly created file's on-disk name, defaulting to `.txt`
@@ -451,6 +538,23 @@ pub fn validate_entry_name(raw: &str) -> Result<String> {
         bail!("Name cannot contain slashes or '.' / '..'");
     }
     Ok(trimmed.to_string())
+}
+
+/// Collects canonical `Untitled-<N>` indices already present in an in-memory
+/// vault entry slice for `dir`, avoiding a filesystem `read_dir` on the UI thread.
+pub fn existing_untitled_indices_in_entries(entries: &[VaultEntry], dir: &Path) -> HashSet<usize> {
+    let mut used = HashSet::new();
+    for entry in entries {
+        if entry.is_dir || entry.path.parent() != Some(dir) {
+            continue;
+        }
+        if let Some(stem) = entry.path.file_stem().and_then(|s| s.to_str())
+            && let Some(idx) = crate::editor_tab::parse_untitled_title_index(stem)
+        {
+            used.insert(idx);
+        }
+    }
+    used
 }
 
 /// Collects canonical `Untitled-<N>` indices already present as files in `dir`.
@@ -1244,5 +1348,66 @@ mod tests {
         assert!(!should_refresh_vault_on_open(&root.join(".note.txt.tmp.123"), &root, &expanded, &entries));
         assert!(should_refresh_vault_on_open(&root.join("brand_new.md"), &root, &expanded, &entries));
         assert!(should_refresh_vault_on_open(&expanded_dir.join("brand_new.md"), &root, &expanded, &entries));
+    }
+
+    #[test]
+    fn deep_nesting_and_bounded_sync_expand_work() {
+        let root = temp_dir("deep_and_bounded");
+        let mut cur = root.clone();
+        let mut expanded = HashSet::new();
+        for depth in 1..=12 {
+            cur = cur.join(format!("d{depth:02}"));
+            fs::create_dir_all(&cur).unwrap();
+            expanded.insert(cur.clone());
+        }
+        fs::write(cur.join("deep_note.md"), "found").unwrap();
+
+        let tree = scan_vault_tree(&root, &expanded);
+        assert!(tree.iter().any(|e| e.name == "deep_note.md"));
+        let hits = search_vault_entries(&root, "deep_note", 10);
+        assert_eq!(hits.len(), 1);
+
+        // Bounded sync expand defers large folders instead of blocking UI.
+        let big = root.join("big");
+        fs::create_dir_all(&big).unwrap();
+        for i in 0..5 {
+            fs::write(big.join(format!("f{i}.txt")), "").unwrap();
+        }
+        let mut collapsed = HashSet::new();
+        let mut entries = scan_vault_tree(&root, &collapsed);
+        let deferred = expand_dir_sync_bounded(&mut entries, &root, &big, &mut collapsed, 3);
+        assert!(deferred);
+        assert!(collapsed.contains(&big));
+        assert!(entries.iter().find(|e| e.path == big).unwrap().expanded);
+
+        // In-memory untitled index scan matches only direct children of `big`.
+        fs::write(big.join("Untitled-2.txt"), "").unwrap();
+        fs::write(root.join("Untitled-9.txt"), "").unwrap();
+        let full_entries = scan_vault_tree(&root, &collapsed);
+        let used = existing_untitled_indices_in_entries(&full_entries, &big);
+        assert_eq!(used, HashSet::from([2]));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scan_and_search_guard_against_symlink_cycles() {
+        let root = temp_dir("symlink_cycle");
+        let sub = root.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(sub.join("note.md"), "ok").unwrap();
+        std::os::unix::fs::symlink(&root, sub.join("loop")).unwrap();
+
+        let mut expanded = HashSet::new();
+        expanded.insert(sub.clone());
+        expanded.insert(sub.join("loop"));
+        let tree = scan_vault_tree(&root, &expanded);
+        assert!(tree.iter().any(|e| e.name == "note.md"));
+
+        let hits = search_vault_entries(&root, "note", 10);
+        assert_eq!(hits.len(), 1);
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
