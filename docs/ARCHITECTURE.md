@@ -34,7 +34,7 @@ Whenever a file is saved or opened, `record_saved_file_dir` updates `last_save_d
 2. **Debounced Session & Auto-Save**: Typing bumps `persistence_epoch` and schedules a background timer (`auto_save_delay_ms`, default `2500 ms`) instead of writing per keystroke.
 3. **Unified Untitled Creation (Explicit vs Implicit)**: Creating an Untitled file explicitly inside a folder (e.g. *New Untitled Here*) immediately writes `<dir>/Untitled-<N>.txt` on disk even if empty. Implicit Untitled tabs (`Ctrl+N`, `+`, startup empty tab) capture the currently focused vault location (`pending_save_dir`, using a focused folder, a focused file's parent folder, or the vault root) at creation time and stay ephemeral while empty and unrenamed; they save automatically (and on `Ctrl+S`) once non-empty or renamed without opening a system dialog. The system save dialog is reserved for **Save As** (`Ctrl+Shift+S`).
 4. **Revision & Hash Gating**: File-backed tabs only write when `edit_revision != last_disk_save_revision`; clean file-backed tabs are not duplicated into `drafts/`, and dirty/untitled drafts skip writes when `content_hash` matches `persisted_draft_hash`.
-5. **Atomic Writes & Clean Exit**: Writes go through sibling `.tmp` + `sync_all()` + `rename()`, and pending state flushes synchronously on `Ctrl+Q` and `on_window_should_close`.
+5. **Atomic Writes, Deferred Restore & Clean Exit**: Writes go through sibling `.tmp` + `sync_all()` + `rename()`, pending state flushes synchronously on `Ctrl+Q` and `on_window_should_close`, and `restore_session` loads the active/draft tabs synchronously while reading inactive clean file-backed tabs on a background executor (`TabDocument::deferred_load`) so large multi-tab sessions don't stall startup.
 
 ## Windows Support & Packaging
 
