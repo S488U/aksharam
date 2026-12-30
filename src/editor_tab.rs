@@ -32,6 +32,8 @@ pub struct TabDocument {
     pub custom_title: Option<String>,
     pub editor: Entity<EditorState>,
     pub dirty: bool,
+    pub deferred_load: bool,
+    pub suppress_change: bool,
     pub edit_revision: u64,
     pub last_disk_save_revision: u64,
     pub persisted_draft_hash: Option<u64>,

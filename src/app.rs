@@ -707,6 +707,8 @@ impl AksharamApp {
             custom_title,
             editor,
             dirty,
+            deferred_load: false,
+            suppress_change: false,
             edit_revision: if dirty { 1 } else { 0 },
             last_disk_save_revision: 0,
             persisted_draft_hash: None,
@@ -728,6 +730,11 @@ impl AksharamApp {
 
     fn on_tab_edited(&mut self, tab_id: &str, cx: &mut Context<Self>) {
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+            if tab.suppress_change {
+                tab.suppress_change = false;
+                return;
+            }
+            tab.deferred_load = false;
             tab.edit_revision += 1;
             tab.dirty = true;
             tab.refresh_stats(cx);
@@ -784,6 +791,7 @@ impl AksharamApp {
             let mut vault_changed = false;
             for tab in &mut self.tabs {
                 if let Some(path) = tab.file_path.clone()
+                    && !tab.deferred_load
                     && tab.dirty
                     && tab.edit_revision != tab.last_disk_save_revision
                 {
@@ -924,17 +932,27 @@ impl AksharamApp {
             return;
         };
 
+        let active_pos = manifest
+            .active_tab_id
+            .as_deref()
+            .and_then(|id| manifest.tabs.iter().position(|t| t.id == id))
+            .unwrap_or(0);
         let mut restored_active = 0usize;
+        let mut deferred_jobs: Vec<(String, PathBuf, usize, usize)> = Vec::new();
 
-        for saved in manifest.tabs {
+        for (manifest_ix, saved) in manifest.tabs.into_iter().enumerate() {
+            let is_active = manifest_ix == active_pos;
             let draft_content = if saved.has_draft {
                 self.session_store.load_draft(&saved.id)
             } else {
                 None
             };
 
+            let defer_file_read = !is_active && draft_content.is_none() && saved.file_path.is_some();
             let (content, dirty, valid) = if let Some(draft) = draft_content {
                 (draft, saved.dirty, true)
+            } else if defer_file_read {
+                (String::new(), false, true)
             } else if let Some(path) = &saved.file_path {
                 match fs::read_to_string(path) {
                     Ok(disk) => (disk, false, true),
@@ -948,7 +966,6 @@ impl AksharamApp {
                 continue;
             }
 
-            let is_active = manifest.active_tab_id.as_deref() == Some(saved.id.as_str());
             let pending_save_dir = if saved.file_path.is_none() {
                 saved
                     .pending_save_dir
@@ -956,6 +973,8 @@ impl AksharamApp {
             } else {
                 None
             };
+            let saved_id = saved.id.clone();
+            let saved_path = saved.file_path.clone();
             let idx = self.create_new_tab(
                 Some(saved.id),
                 saved.file_path,
@@ -969,8 +988,15 @@ impl AksharamApp {
             if let Some(tab) = self.tabs.get_mut(idx) {
                 tab.untitled_index = saved.untitled_index;
                 tab.persisted_draft_hash = saved.draft_hash;
-                tab.set_cursor_position(saved.cursor_line, saved.cursor_col, window, cx);
-                tab.refresh_stats(cx);
+                if defer_file_read {
+                    tab.deferred_load = true;
+                    if let Some(path) = saved_path {
+                        deferred_jobs.push((saved_id, path, saved.cursor_line, saved.cursor_col));
+                    }
+                } else {
+                    tab.set_cursor_position(saved.cursor_line, saved.cursor_col, window, cx);
+                    tab.refresh_stats(cx);
+                }
             }
             if is_active {
                 restored_active = idx;
@@ -985,6 +1011,68 @@ impl AksharamApp {
                 self.focused_vault_path = Some(path);
             }
             self.focus_active_editor(window, cx);
+        }
+
+        if !deferred_jobs.is_empty() {
+            cx.spawn_in(window, async move |this: WeakEntity<Self>, cx| {
+                let loaded = cx
+                    .background_executor()
+                    .spawn(async move {
+                        deferred_jobs
+                            .into_iter()
+                            .map(|(id, path, line, col)| {
+                                (id, line, col, fs::read_to_string(&path).ok())
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    let mut changed = false;
+                    for (id, line, col, content_opt) in loaded {
+                        let Some(pos) = this.tabs.iter().position(|t| t.id == id) else {
+                            continue;
+                        };
+                        if !this.tabs[pos].deferred_load
+                            || this.tabs[pos].dirty
+                            || this.tabs[pos].edit_revision != 0
+                        {
+                            continue;
+                        }
+                        match content_opt {
+                            Some(disk) => {
+                                this.tabs[pos].suppress_change = true;
+                                let editor = this.tabs[pos].editor.clone();
+                                editor.update(cx, |state, cx| {
+                                    state.set_value(&disk, window, cx);
+                                });
+                                if let Some(tab) = this.tabs.get_mut(pos) {
+                                    tab.suppress_change = false;
+                                    tab.deferred_load = false;
+                                    tab.dirty = false;
+                                    tab.edit_revision = 0;
+                                    tab.last_disk_save_revision = 0;
+                                    tab.set_cursor_position(line, col, window, cx);
+                                    tab.refresh_stats(cx);
+                                }
+                                changed = true;
+                            }
+                            None => {
+                                this.tabs.remove(pos);
+                                if this.active_tab >= this.tabs.len() {
+                                    this.active_tab = this.tabs.len().saturating_sub(1);
+                                } else if pos < this.active_tab {
+                                    this.active_tab -= 1;
+                                }
+                                changed = true;
+                            }
+                        }
+                    }
+                    if changed {
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
         }
     }
 
@@ -1450,6 +1538,9 @@ impl AksharamApp {
         let Some(tab) = self.tabs.get(index) else {
             return;
         };
+        if tab.deferred_load {
+            return;
+        }
         let existing_path = tab.file_path.clone();
         let pending_dir = tab.pending_save_dir.clone();
         let suggested = tab.suggested_save_name();
