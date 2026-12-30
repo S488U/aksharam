@@ -30,6 +30,7 @@ pub const AUTHOR_HANDLE: &str = "S488U";
 pub const AUTHOR_URL: &str = "https://github.com/S488U";
 
 /// Returns the version string formatted for the About page (e.g. `"version 0.1.3"`).
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn version_label() -> String {
     format!("version {APP_VERSION}")
 }

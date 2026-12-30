@@ -42,6 +42,7 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::slider::{SliderEvent, SliderState, SliderValue};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, Theme, TitleBar,
     WindowExt as _, h_flex, v_flex, window_corner_radii,
@@ -4474,7 +4475,10 @@ impl Render for SettingsView {
                 "Keyboard Shortcuts",
                 "Click Record on any shortcut and press a new key combination.",
             ),
-            SettingsSection::About => ("About Aksharam", brand::APP_DESCRIPTION),
+            SettingsSection::About => (
+                "About Aksharam",
+                "App version, source links, and local paths.",
+            ),
         };
 
         let view_light = view.clone();
@@ -5446,12 +5450,12 @@ impl Render for SettingsView {
                             .w_full()
                             .items_center()
                             .justify_center()
-                            .gap_2()
+                            .gap_3()
                             .child(img("icons/aksharam.png").size(px(64.)).flex_shrink_0())
                             .child(
                                 v_flex()
                                     .items_center()
-                                    .gap_0p5()
+                                    .gap_1p5()
                                     .child(
                                         Label::new(brand::APP_NAME)
                                             .text_xl()
@@ -5459,24 +5463,50 @@ impl Render for SettingsView {
                                             .text_color(theme.foreground),
                                     )
                                     .child(
-                                        Label::new(brand::version_label())
+                                        div()
+                                            .id("about-version-copy")
+                                            .cursor_pointer()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .hover(|s| s.text_color(theme.foreground))
+                                            .tooltip(|window, cx| {
+                                                Tooltip::new("Click to copy version")
+                                                    .build(window, cx)
+                                            })
+                                            .on_click(|_, window, cx| {
+                                                let value = format!(
+                                                    "{} {}",
+                                                    brand::APP_NAME,
+                                                    brand::APP_VERSION
+                                                );
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    value,
+                                                ));
+                                                window.push_notification("Copied version", cx);
+                                            })
+                                            .child(format!("Version {}", brand::APP_VERSION)),
+                                    )
+                                    .child(
+                                        Label::new(brand::APP_DESCRIPTION)
+                                            .pt_0p5()
                                             .text_xs()
                                             .text_color(theme.muted_foreground),
                                     ),
                             )
                             .child(
                                 h_flex()
-                                    .pt_2()
+                                    .pt_1()
                                     .gap_2()
                                     .items_center()
                                     .justify_center()
                                     .child(
                                         Button::new("about-github-repo")
                                             .small()
-                                            .secondary()
+                                            .outline()
                                             .cursor_pointer()
                                             .icon(Icon::new(LucideIcon::Github))
-                                            .label(format!(
+                                            .label("GitHub")
+                                            .tooltip(format!(
                                                 "{}/{}",
                                                 brand::AUTHOR_HANDLE,
                                                 brand::APP_SLUG
