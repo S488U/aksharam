@@ -362,6 +362,33 @@ pub fn is_likely_text_file(path: &Path) -> bool {
     }
 }
 
+/// Returns `true` when opening `opened_path` should trigger a vault tree rescan.
+/// Skips rescans for paths outside the vault, filtered/hidden files, collapsed
+/// folders, or files already present in `entries`.
+pub fn should_refresh_vault_on_open(
+    opened_path: &Path,
+    vault_root: &Path,
+    expanded_dirs: &HashSet<PathBuf>,
+    entries: &[VaultEntry],
+) -> bool {
+    if !opened_path.starts_with(vault_root) {
+        return false;
+    }
+    let Some(parent) = opened_path.parent() else {
+        return false;
+    };
+    if parent != vault_root && !expanded_dirs.contains(parent) {
+        return false;
+    }
+    let Some(name) = opened_path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    if should_skip_entry(name, false) || !is_likely_text_file(opened_path) {
+        return false;
+    }
+    !entries.iter().any(|e| e.path == opened_path)
+}
+
 /// Synchronously expands `target_dir` (and any collapsed ancestors inside `vault_root`)
 /// inside `entries` so the folder opens in a single frame with no pop-in or jump.
 pub fn expand_dir_sync(
@@ -1179,5 +1206,43 @@ mod tests {
         assert_eq!(entries.len(), 3);
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn should_refresh_vault_on_open_avoids_redundant_rescans() {
+        let root = PathBuf::from("/vault");
+        let expanded_dir = root.join("notes");
+        let collapsed_dir = root.join("archive");
+        let existing_file = root.join("existing.md");
+        let nested_existing = expanded_dir.join("daily.md");
+        let mut expanded = HashSet::new();
+        expanded.insert(expanded_dir.clone());
+        let entries = vec![
+            VaultEntry {
+                path: existing_file.clone(),
+                name: "existing.md".into(),
+                is_dir: false,
+                depth: 0,
+                expanded: false,
+                parent_hint: None,
+            },
+            VaultEntry {
+                path: nested_existing.clone(),
+                name: "daily.md".into(),
+                is_dir: false,
+                depth: 1,
+                expanded: false,
+                parent_hint: None,
+            },
+        ];
+
+        assert!(!should_refresh_vault_on_open(&PathBuf::from("/outside/a.txt"), &root, &expanded, &entries));
+        assert!(!should_refresh_vault_on_open(&existing_file, &root, &expanded, &entries));
+        assert!(!should_refresh_vault_on_open(&nested_existing, &root, &expanded, &entries));
+        assert!(!should_refresh_vault_on_open(&collapsed_dir.join("old.md"), &root, &expanded, &entries));
+        assert!(!should_refresh_vault_on_open(&root.join("photo.png"), &root, &expanded, &entries));
+        assert!(!should_refresh_vault_on_open(&root.join(".note.txt.tmp.123"), &root, &expanded, &entries));
+        assert!(should_refresh_vault_on_open(&root.join("brand_new.md"), &root, &expanded, &entries));
+        assert!(should_refresh_vault_on_open(&expanded_dir.join("brand_new.md"), &root, &expanded, &entries));
     }
 }

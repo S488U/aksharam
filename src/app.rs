@@ -16,8 +16,8 @@ use crate::vault::{
     SidebarTreeRow, VaultEntry, VaultWatcher, build_sidebar_rows, display_entry_name,
     existing_untitled_indices_in_dir, expand_dir_sync, insert_entry_sorted, move_entry,
     rename_entry, rename_stem_selection_len, resolve_implicit_save_dir, resolve_new_file_name,
-    retarget_entries_after_rename, scan_vault_tree, search_vault_entries, unique_target_path,
-    validate_entry_name,
+    retarget_entries_after_rename, scan_vault_tree, search_vault_entries,
+    should_refresh_vault_on_open, unique_target_path, validate_entry_name,
 };
 use crate::window_controls::{
     EdgeWindowControls, TitleBarControlsMode, titlebar_controls_mode,
@@ -406,7 +406,7 @@ impl AksharamApp {
         }
 
         for path in cli_paths {
-            app.open_path(path, window, cx);
+            app.open_path_inner(path, false, window, cx);
         }
 
         if app.tabs.is_empty() && !first_run_pending {
@@ -446,9 +446,7 @@ impl AksharamApp {
             cx.spawn_in(window, async move |this: WeakEntity<Self>, cx| {
                 while let Ok(msg) = rx.recv().await {
                     let Ok(_) = this.update_in(cx, |this, window, cx| {
-                        for path in msg.paths {
-                            this.open_path(path, window, cx);
-                        }
+                        this.open_paths(msg.paths, window, cx);
                         if msg.open_about {
                             this.open_settings_dialog_section(
                                 SettingsSection::About,
@@ -1348,23 +1346,41 @@ impl AksharamApp {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.file_dialog_open = false;
                 if let Ok(Ok(Some(paths))) = result {
-                    for path in paths {
-                        this.open_path(path, window, cx);
-                    }
+                    this.open_paths(paths, window, cx);
                 }
             });
         })
         .detach();
     }
 
+    fn open_paths(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let mut needs_refresh = false;
+        for path in paths {
+            needs_refresh |= self.open_path_inner(path, false, window, cx);
+        }
+        if needs_refresh {
+            self.refresh_vault_tree(cx);
+        }
+    }
+
     fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_path_inner(path, true, window, cx);
+    }
+
+    fn open_path_inner(
+        &mut self,
+        path: PathBuf,
+        refresh_vault: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if let Some(existing_idx) = self
             .tabs
             .iter()
             .position(|t| t.file_path.as_ref() == Some(&path))
         {
             self.switch_to_tab(existing_idx, window, cx);
-            return;
+            return false;
         }
 
         match fs::read_to_string(&path) {
@@ -1380,25 +1396,36 @@ impl AksharamApp {
                     self.tabs.clear();
                 }
                 self.create_new_tab(None, Some(path.clone()), None, None, &content, false, window, cx);
-                if path.starts_with(self.config.active_vault_dir()) {
+                let vault_root = self.config.active_vault_dir();
+                if path.starts_with(&vault_root) {
                     self.focused_vault_path = Some(path.clone());
                 }
                 if self.config.record_saved_file_dir(&path) {
                     self.schedule_config_save(cx);
                 }
-                self.refresh_vault_tree(cx);
+                let needs_refresh = should_refresh_vault_on_open(
+                    &path,
+                    &vault_root,
+                    &self.expanded_dirs,
+                    &self.vault_entries,
+                );
+                if refresh_vault && needs_refresh {
+                    self.refresh_vault_tree(cx);
+                }
                 self.persist_session_snapshot(cx);
                 let file_name = path
                     .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or("file");
                 self.status_hint = Some(format!("Opened {file_name}").into());
+                needs_refresh
             }
             Err(err) => {
                 window.push_notification(
                     format!("Could not open {}: {err}", path.display()),
                     cx,
                 );
+                false
             }
         }
     }
