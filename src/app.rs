@@ -13,12 +13,12 @@ use crate::themes::{
     resolve_palette,
 };
 use crate::vault::{
-    MAX_SYNC_EXPAND_ENTRIES, SidebarTreeRow, VaultEntry, VaultWatcher, build_sidebar_rows,
-    display_entry_name, existing_untitled_indices_in_dir, existing_untitled_indices_in_entries,
-    expand_dir_sync_bounded, insert_entry_sorted, move_entry, rename_entry,
+    MAX_SYNC_EXPAND_ENTRIES, SidebarTreeRow, VaultEntry, VaultWatcher, display_entry_name,
+    existing_untitled_indices_in_dir, existing_untitled_indices_in_entries,
+    expand_dir_sync_bounded, inline_create_slot, insert_entry_sorted, move_entry, rename_entry,
     rename_stem_selection_len, resolve_implicit_save_dir, resolve_new_file_name,
     retarget_entries_after_rename, scan_vault_tree, search_vault_entries,
-    should_refresh_vault_on_open, unique_target_path, validate_entry_name,
+    should_refresh_vault_on_open, sidebar_row_at, unique_target_path, validate_entry_name,
 };
 use crate::window_controls::{
     EdgeWindowControls, TitleBarControlsMode, titlebar_controls_mode,
@@ -2492,9 +2492,8 @@ impl AksharamApp {
                         self.refresh_vault_tree(cx);
                     }
                 }
-                let rows = build_sidebar_rows(&self.vault_entries, &root, Some((parent_dir, is_dir)));
-                rows.iter()
-                    .position(|r| matches!(r, SidebarTreeRow::InlineCreate { .. }))
+                inline_create_slot(&self.vault_entries, &root, Some((parent_dir, is_dir)))
+                    .map(|s| s.row_index)
             }
             SidebarInlineEdit::Rename { path, .. } => {
                 let entries = if self.vault_search_open
@@ -3551,14 +3550,18 @@ impl AksharamApp {
                                                 }
                                                 _ => None,
                                             };
-                                            let rows = build_sidebar_rows(
+                                            let inline_slot = inline_create_slot(
                                                 entries,
                                                 &vault_root_list,
                                                 inline_create,
                                             );
                                             let mut items = Vec::with_capacity(range.len());
                                             for row_ix in range {
-                                                let Some(row) = rows.get(row_ix).copied() else {
+                                                let Some(row) = sidebar_row_at(
+                                                    entries.len(),
+                                                    inline_slot,
+                                                    row_ix,
+                                                ) else {
                                                     items.push(
                                                         div().h(px(32.)).w_full().into_any_element(),
                                                     );

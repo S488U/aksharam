@@ -602,20 +602,24 @@ pub fn rename_stem_selection_len(name: &str, is_dir: bool) -> usize {
     name.len()
 }
 
-/// Builds the ordered visible sidebar rows, inserting an inline create row
-/// inside `parent_dir` (root or expanded subfolder) matching VS Code ordering.
-pub fn build_sidebar_rows(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InlineCreateSlot {
+    pub row_index: usize,
+    pub depth: usize,
+    pub is_dir: bool,
+}
+
+/// Computes the insertion position for an inline create row inside `parent_dir`
+/// (root or expanded subfolder) matching VS Code ordering, without allocating a row Vec.
+pub fn inline_create_slot(
     entries: &[VaultEntry],
     vault_root: &Path,
     inline_create: Option<(&Path, bool)>,
-) -> Vec<SidebarTreeRow> {
-    let mut rows: Vec<SidebarTreeRow> = (0..entries.len()).map(SidebarTreeRow::Entry).collect();
-    let Some((parent_dir, is_dir)) = inline_create else {
-        return rows;
-    };
+) -> Option<InlineCreateSlot> {
+    let (parent_dir, is_dir) = inline_create?;
 
     if parent_dir == vault_root {
-        let insert_at = if is_dir {
+        let row_index = if is_dir {
             0
         } else {
             entries
@@ -623,35 +627,70 @@ pub fn build_sidebar_rows(
                 .position(|e| e.depth == 0 && !e.is_dir)
                 .unwrap_or(entries.len())
         };
-        rows.insert(insert_at, SidebarTreeRow::InlineCreate { depth: 0, is_dir });
-        return rows;
+        return Some(InlineCreateSlot {
+            row_index,
+            depth: 0,
+            is_dir,
+        });
     }
 
-    if let Some(parent_ix) = entries.iter().position(|e| e.is_dir && e.path == parent_dir) {
-        let parent_depth = entries[parent_ix].depth;
-        let child_depth = parent_depth + 1;
-        let insert_at = if is_dir {
-            parent_ix + 1
-        } else {
-            let mut ix = parent_ix + 1;
-            while ix < entries.len() && entries[ix].depth > parent_depth {
-                if entries[ix].depth == child_depth && !entries[ix].is_dir {
-                    break;
-                }
-                ix += 1;
+    let parent_ix = entries.iter().position(|e| e.is_dir && e.path == parent_dir)?;
+    let parent_depth = entries[parent_ix].depth;
+    let child_depth = parent_depth + 1;
+    let row_index = if is_dir {
+        parent_ix + 1
+    } else {
+        let mut ix = parent_ix + 1;
+        while ix < entries.len() && entries[ix].depth > parent_depth {
+            if entries[ix].depth == child_depth && !entries[ix].is_dir {
+                break;
             }
-            ix
-        };
-        rows.insert(
-            insert_at,
-            SidebarTreeRow::InlineCreate {
-                depth: child_depth,
-                is_dir,
-            },
-        );
-    }
+            ix += 1;
+        }
+        ix
+    };
+    Some(InlineCreateSlot {
+        row_index,
+        depth: child_depth,
+        is_dir,
+    })
+}
 
-    rows
+/// Maps a visible `uniform_list` row index to a `SidebarTreeRow` in O(1) with zero allocation.
+pub fn sidebar_row_at(
+    entries_len: usize,
+    slot: Option<InlineCreateSlot>,
+    row_ix: usize,
+) -> Option<SidebarTreeRow> {
+    let Some(slot) = slot else {
+        return (row_ix < entries_len).then_some(SidebarTreeRow::Entry(row_ix));
+    };
+    if row_ix < slot.row_index {
+        (row_ix < entries_len).then_some(SidebarTreeRow::Entry(row_ix))
+    } else if row_ix == slot.row_index {
+        Some(SidebarTreeRow::InlineCreate {
+            depth: slot.depth,
+            is_dir: slot.is_dir,
+        })
+    } else {
+        let entry_ix = row_ix - 1;
+        (entry_ix < entries_len).then_some(SidebarTreeRow::Entry(entry_ix))
+    }
+}
+
+/// Builds the ordered visible sidebar rows, inserting an inline create row
+/// inside `parent_dir` (root or expanded subfolder) matching VS Code ordering.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn build_sidebar_rows(
+    entries: &[VaultEntry],
+    vault_root: &Path,
+    inline_create: Option<(&Path, bool)>,
+) -> Vec<SidebarTreeRow> {
+    let slot = inline_create_slot(entries, vault_root, inline_create);
+    let total = entries.len() + usize::from(slot.is_some());
+    (0..total)
+        .filter_map(|ix| sidebar_row_at(entries.len(), slot, ix))
+        .collect()
 }
 
 /// Inserts a newly created entry into a depth-annotated `scan_vault_tree` list
@@ -1409,5 +1448,52 @@ mod tests {
         assert_eq!(hits.len(), 1);
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sidebar_row_at_matches_build_sidebar_rows_without_allocating() {
+        let root = PathBuf::from("/vault");
+        let dir_a = root.join("alpha");
+        let entries = vec![
+            VaultEntry {
+                path: dir_a.clone(),
+                name: "alpha".into(),
+                is_dir: true,
+                depth: 0,
+                expanded: true,
+                parent_hint: None,
+            },
+            VaultEntry {
+                path: dir_a.join("a1.txt"),
+                name: "a1.txt".into(),
+                is_dir: false,
+                depth: 1,
+                expanded: false,
+                parent_hint: None,
+            },
+            VaultEntry {
+                path: root.join("root.txt"),
+                name: "root.txt".into(),
+                is_dir: false,
+                depth: 0,
+                expanded: false,
+                parent_hint: None,
+            },
+        ];
+
+        for spec in [
+            None,
+            Some((root.as_path(), true)),
+            Some((root.as_path(), false)),
+            Some((dir_a.as_path(), true)),
+            Some((dir_a.as_path(), false)),
+        ] {
+            let expected = build_sidebar_rows(&entries, &root, spec);
+            let slot = inline_create_slot(&entries, &root, spec);
+            for ix in 0..expected.len() {
+                assert_eq!(sidebar_row_at(entries.len(), slot, ix), Some(expected[ix]));
+            }
+            assert_eq!(sidebar_row_at(entries.len(), slot, expected.len()), None);
+        }
     }
 }
