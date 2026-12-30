@@ -2,6 +2,7 @@
 
 mod app;
 mod brand;
+mod color_picker;
 mod config;
 mod edge_scrollbar;
 mod editor_tab;

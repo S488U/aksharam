@@ -30,6 +30,9 @@ use gpui_kit::base::{
     ReduceMotionPreference, ScrollbarAxis, ScrollbarHandle as _, Selectable as _,
     set_reduce_motion_preference,
 };
+use crate::color_picker::{
+    ColorFieldId, format_hex_rgb, hsl_to_rgb, render_color_picker_trigger, rgb_to_hsl,
+};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogEntrance, DialogFooter};
 use gpui_kit::component::input::{
@@ -4176,6 +4179,11 @@ struct SettingsView {
     ct_fg: Entity<InputState>,
     ct_muted: Entity<InputState>,
     ct_accent: Entity<InputState>,
+    // Shared custom color picker popover state (1 active picker, 3 sliders total)
+    open_color_picker: Option<ColorFieldId>,
+    cp_hue: Entity<SliderState>,
+    cp_sat: Entity<SliderState>,
+    cp_light: Entity<SliderState>,
     ct_is_dark: bool,
     // Shortcut recording state
     recording_shortcut: Option<ShortcutAction>,
@@ -4247,6 +4255,9 @@ impl SettingsView {
             s.set_value(&defaults.accent, window, cx);
             s
         });
+        let cp_hue = cx.new(|_| SliderState::new().min(0.0).max(360.0).step(1.0).default_value(220.0));
+        let cp_sat = cx.new(|_| SliderState::new().min(0.0).max(100.0).step(1.0).default_value(80.0));
+        let cp_light = cx.new(|_| SliderState::new().min(0.0).max(100.0).step(1.0).default_value(50.0));
 
         let _observe = cx.observe(&app, |_, _, cx| cx.notify());
         let mut swatch_subs = Vec::new();
@@ -4284,6 +4295,15 @@ impl SettingsView {
                 }
             }));
         }
+        for slider in [&cp_hue, &cp_sat, &cp_light] {
+            swatch_subs.push(cx.subscribe_in(
+                slider,
+                window,
+                |this, _, _ev: &SliderEvent, window, cx| {
+                    this.apply_active_hsl_sliders(window, cx);
+                },
+            ));
+        }
         Self {
             app,
             section: initial_section,
@@ -4298,12 +4318,94 @@ impl SettingsView {
             ct_fg,
             ct_muted,
             ct_accent,
+            open_color_picker: None,
+            cp_hue,
+            cp_sat,
+            cp_light,
             ct_is_dark: defaults.is_dark,
             recording_shortcut: None,
             shortcut_focus: cx.focus_handle(),
             _swatch_subs: swatch_subs,
             _observe,
         }
+    }
+
+    fn color_input_for(&self, field: ColorFieldId) -> (&Entity<InputState>, u32) {
+        match field {
+            ColorFieldId::Accent => (&self.accent_input, 0x2563EB),
+            ColorFieldId::Bg => (&self.ct_bg, 0x1E1E1E),
+            ColorFieldId::Sidebar => (&self.ct_sidebar, 0x171717),
+            ColorFieldId::Surface => (&self.ct_surface, 0x252525),
+            ColorFieldId::Border => (&self.ct_border, 0x2E2E2E),
+            ColorFieldId::Fg => (&self.ct_fg, 0xE5E5E5),
+            ColorFieldId::Muted => (&self.ct_muted, 0x909090),
+            ColorFieldId::CtAccent => (&self.ct_accent, 0x60A5FA),
+        }
+    }
+
+    fn sync_hsl_sliders_for(&mut self, field: ColorFieldId, window: &mut Window, cx: &mut Context<Self>) {
+        let (inp, fallback) = self.color_input_for(field);
+        let raw = inp.read(cx).value().to_string();
+        let val = parse_hex_rgb(&raw).unwrap_or(fallback);
+        let (h, s, l) = rgb_to_hsl(val);
+        self.cp_hue.update(cx, |st, cx| st.set_value(SliderValue::Single(h.round()), window, cx));
+        self.cp_sat.update(cx, |st, cx| st.set_value(SliderValue::Single((s * 100.0).round()), window, cx));
+        self.cp_light.update(cx, |st, cx| st.set_value(SliderValue::Single((l * 100.0).round()), window, cx));
+    }
+
+    fn toggle_color_picker(&mut self, field: ColorFieldId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open_color_picker == Some(field) {
+            self.open_color_picker = None;
+        } else {
+            self.open_color_picker = Some(field);
+            self.sync_hsl_sliders_for(field, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn apply_picked_color(
+        &mut self,
+        field: ColorFieldId,
+        hex: String,
+        close_after: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (inp, _) = self.color_input_for(field);
+        let inp = inp.clone();
+        inp.update(cx, |s, cx| s.set_value(&hex, window, cx));
+        if field == ColorFieldId::Accent {
+            let app = self.app.clone();
+            app.update(cx, |this, cx| {
+                this.set_custom_accent(Some(hex.clone()), window, cx);
+            });
+        }
+        if close_after {
+            self.open_color_picker = None;
+        } else {
+            self.sync_hsl_sliders_for(field, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn apply_active_hsl_sliders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(field) = self.open_color_picker else {
+            return;
+        };
+        let h = self.cp_hue.read(cx).value().start();
+        let s = self.cp_sat.read(cx).value().start() / 100.0;
+        let l = self.cp_light.read(cx).value().start() / 100.0;
+        let hex = format_hex_rgb(hsl_to_rgb(h, s, l));
+        let (inp, _) = self.color_input_for(field);
+        let inp = inp.clone();
+        inp.update(cx, |st, cx| st.set_value(&hex, window, cx));
+        if field == ColorFieldId::Accent {
+            let app = self.app.clone();
+            app.update(cx, |this, cx| {
+                this.set_custom_accent(Some(hex.clone()), window, cx);
+            });
+        }
+        cx.notify();
     }
 
     fn nav_item(
@@ -4691,6 +4793,11 @@ impl Render for SettingsView {
                 let active_preset = cfg.effective_preset_id().to_string();
                 let active_custom = cfg.active_custom_theme.clone();
                 let accent_input = self.accent_input.clone();
+                let open_picker = self.open_color_picker;
+                let cp_hue = self.cp_hue.clone();
+                let cp_sat = self.cp_sat.clone();
+                let cp_light = self.cp_light.clone();
+                let self_entity = cx.entity().clone();
                 let view_accent_apply = view.clone();
                 let view_accent_reset = view.clone();
 
@@ -4817,11 +4924,49 @@ impl Render for SettingsView {
                                         h_flex()
                                             .gap_1p5()
                                             .items_center()
-                                            .child(hex_swatch_box(
-                                                &accent_input.read(cx).value(),
-                                                22.0,
-                                                &theme,
-                                            ))
+                                            .child({
+                                                let cur_hex = accent_input.read(cx).value().to_string();
+                                                let s_tog = self_entity.clone();
+                                                let s_cls = self_entity.clone();
+                                                let s_pick = self_entity.clone();
+                                                render_color_picker_trigger(
+                                                    "cp-trigger-accent",
+                                                    "Accent Color",
+                                                    &cur_hex,
+                                                    0x2563EB,
+                                                    open_picker == Some(ColorFieldId::Accent),
+                                                    &cp_hue,
+                                                    &cp_sat,
+                                                    &cp_light,
+                                                    move |window, cx| {
+                                                        s_tog.update(cx, |this, cx| {
+                                                            this.toggle_color_picker(
+                                                                ColorFieldId::Accent,
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        });
+                                                    },
+                                                    move |_, cx| {
+                                                        s_cls.update(cx, |this, cx| {
+                                                            this.open_color_picker = None;
+                                                            cx.notify();
+                                                        });
+                                                    },
+                                                    move |hex, close_after, window, cx| {
+                                                        s_pick.update(cx, |this, cx| {
+                                                            this.apply_picked_color(
+                                                                ColorFieldId::Accent,
+                                                                hex,
+                                                                close_after,
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        });
+                                                    },
+                                                    cx,
+                                                )
+                                            })
                                             .child(
                                                 nice_input_box(&accent_input, true, window, cx)
                                                     .w(px(108.)),
@@ -5002,13 +5147,69 @@ impl Render for SettingsView {
                                     .flex()
                                     .flex_wrap()
                                     .gap_2p5()
-                                    .child(color_field("Background", &self.ct_bg, window, cx))
-                                    .child(color_field("Sidebar", &self.ct_sidebar, window, cx))
-                                    .child(color_field("Surface", &self.ct_surface, window, cx))
-                                    .child(color_field("Border", &self.ct_border, window, cx))
-                                    .child(color_field("Text", &self.ct_fg, window, cx))
-                                    .child(color_field("Muted Text", &self.ct_muted, window, cx))
-                                    .child(color_field("Accent", &self.ct_accent, window, cx)),
+                                    .children([
+                                        ("Background", ColorFieldId::Bg, &self.ct_bg, 0x1E1E1E),
+                                        ("Sidebar", ColorFieldId::Sidebar, &self.ct_sidebar, 0x171717),
+                                        ("Surface", ColorFieldId::Surface, &self.ct_surface, 0x252525),
+                                        ("Border", ColorFieldId::Border, &self.ct_border, 0x2E2E2E),
+                                        ("Text", ColorFieldId::Fg, &self.ct_fg, 0xE5E5E5),
+                                        ("Muted Text", ColorFieldId::Muted, &self.ct_muted, 0x909090),
+                                        ("Accent", ColorFieldId::CtAccent, &self.ct_accent, 0x60A5FA),
+                                    ].into_iter().map(|(label, field, inp, fallback)| {
+                                        let cur_hex = inp.read(cx).value().to_string();
+                                        let s_tog = self_entity.clone();
+                                        let s_cls = self_entity.clone();
+                                        let s_pick = self_entity.clone();
+                                        v_flex()
+                                            .w(px(156.))
+                                            .gap_1()
+                                            .child(Label::new(label).text_xs())
+                                            .child(
+                                                h_flex()
+                                                    .gap_1p5()
+                                                    .items_center()
+                                                    .child(render_color_picker_trigger(
+                                                        ("cp-trigger", field as usize),
+                                                        label,
+                                                        &cur_hex,
+                                                        fallback,
+                                                        open_picker == Some(field),
+                                                        &cp_hue,
+                                                        &cp_sat,
+                                                        &cp_light,
+                                                        move |window, cx| {
+                                                            s_tog.update(cx, |this, cx| {
+                                                                this.toggle_color_picker(
+                                                                    field, window, cx,
+                                                                );
+                                                            });
+                                                        },
+                                                        move |_, cx| {
+                                                            s_cls.update(cx, |this, cx| {
+                                                                this.open_color_picker = None;
+                                                                cx.notify();
+                                                            });
+                                                        },
+                                                        move |hex, close_after, window, cx| {
+                                                            s_pick.update(cx, |this, cx| {
+                                                                this.apply_picked_color(
+                                                                    field,
+                                                                    hex,
+                                                                    close_after,
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            });
+                                                        },
+                                                        cx,
+                                                    ))
+                                                    .child(
+                                                        nice_input_box(inp, true, window, cx)
+                                                            .flex_1()
+                                                            .min_w_0(),
+                                                    ),
+                                            )
+                                    })),
                             )
                             .child(
                                 h_flex().justify_end().child(
@@ -5813,38 +6014,7 @@ fn nice_input_box(
         )
 }
 
-fn hex_swatch_box(raw_hex: &str, size_px: f32, theme: &Theme) -> AnyElement {
-    let parsed = parse_hex_rgb(raw_hex);
-    div()
-        .size(px(size_px))
-        .flex_shrink_0()
-        .rounded(px(4.))
-        .border_1()
-        .border_color(theme.border)
-        .bg(parsed.map(hex_color).unwrap_or_else(|| theme.secondary.opacity(0.5)))
-        .into_any_element()
-}
 
-fn color_field(
-    label: &str,
-    state: &Entity<InputState>,
-    window: &Window,
-    cx: &App,
-) -> impl IntoElement {
-    let theme = cx.theme();
-    let raw = state.read(cx).value().to_string();
-    v_flex()
-        .w(px(148.))
-        .gap_1()
-        .child(Label::new(label.to_string()).text_xs())
-        .child(
-            h_flex()
-                .gap_1p5()
-                .items_center()
-                .child(hex_swatch_box(&raw, 22.0, theme))
-                .child(nice_input_box(state, true, window, cx).flex_1().min_w_0()),
-        )
-}
 
 fn about_meta_row(
     id: &'static str,
