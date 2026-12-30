@@ -20,8 +20,8 @@ Implemented in [src/themes.rs](../src/themes.rs) and applied via `Theme::change(
 - **Dark**: `Charcoal Grey` (`#1E1E1E` / `#171717`, neutral `R == G == B` palette with `#D4D4D4` accent), `Nord` (`#2E3440`), `Catppuccin Mocha` (`#1E1E2E`), `Gruvbox Dark` (`#282828`), `Dracula` (`#282A36`), `Tokyo Night` (`#1A1B26`)
 
 ### Custom Accent & Theme Builder
-- **Custom Accent Colour**: Swatch picker (`Blue`, `Indigo`, `Violet`, `Rose`, `Amber`, `Emerald`, `Teal`, `Silver`) plus custom `#RRGGBB` hex override applied over any preset or custom theme, with automatic foreground contrast (`contrasting_fg`).
-- **Custom Theme Builder**: Users can define, save, apply, and delete named custom themes (`CustomTheme`) with independent hex values for `background`, `sidebar`, `surface`, `border`, `foreground`, `muted_foreground`, and `accent`, plus Light/Dark base mode.
+- **Custom Accent Colour**: Swatch picker (`Blue`, `Indigo`, `Violet`, `Rose`, `Amber`, `Emerald`, `Teal`, `Silver`), unified custom Aksharam color picker ([src/color_picker.rs](../src/color_picker.rs), `304 px` wide, `theme.background`/`theme.sidebar` chrome, zero tab switching: clickable `#RRGGBB` live preview banner → rounded pill H/S/L sliders via `SettingSlider` → quick-tone swatches, `POPUP_PRIORITY` layering, hand cursor everywhere, instant close), plus custom `#RRGGBB` hex override applied over any preset or custom theme, with automatic foreground contrast (`contrasting_fg`).
+- **Custom Theme Builder**: Users can define, save, apply, and delete named custom themes (`CustomTheme`) with independent custom color pickers and `#RRGGBB` hex inputs (sharing one popover & 3 slider states) for `background`, `sidebar`, `surface`, `border`, `foreground`, `muted_foreground`, and `accent`, plus Light/Dark base mode.
 
 ---
 
